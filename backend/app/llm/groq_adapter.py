@@ -16,6 +16,7 @@ from app.llm.types import (
 
 MAX_ADAPTER_RETRIES = 2
 DEFAULT_RETRY_AFTER_CAP_SECONDS = 30.0
+MAX_TOTAL_DURATION_CEILING_SECONDS = 120.0
 BASE_BACKOFF_SECONDS = 0.5
 
 
@@ -61,6 +62,7 @@ class GroqModelClient:
         retry_after_cap_seconds: float = DEFAULT_RETRY_AFTER_CAP_SECONDS,
         client: Optional[Any] = None,
         sleep_fn: Callable[[float], None] = time.sleep,
+        monotonic_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         self._api_key = api_key.strip()
         self._max_retries = max(0, min(max_retries, MAX_ADAPTER_RETRIES))
@@ -69,6 +71,7 @@ class GroqModelClient:
         )
         self._client = client
         self._sleep_fn = sleep_fn
+        self._monotonic_fn = monotonic_fn
 
     def _get_client(self, timeout_seconds: float) -> Any:
         if self._client is not None:
@@ -134,21 +137,47 @@ class GroqModelClient:
             usage=usage,
         )
 
+    def _sleep_within_budget(self, wait_seconds: float, deadline: float) -> None:
+        remaining = deadline - self._monotonic_fn()
+        if remaining <= 0 or wait_seconds >= remaining:
+            raise ModelError(
+                ModelErrorCode.TIMEOUT,
+                "Model provider request exceeded maximum total duration.",
+                retryable=True,
+                status_code=504,
+            )
+        self._sleep_fn(wait_seconds)
+
     def generate(self, request: ModelRequest) -> ModelResponse:
         client = self._get_client(request.timeout_seconds)
         payload_messages = [
             {"role": msg.role, "content": msg.content} for msg in request.messages
         ]
 
+        bounded_total = min(
+            max(0.0, request.max_total_duration_seconds),
+            MAX_TOTAL_DURATION_CEILING_SECONDS,
+        )
+        deadline = self._monotonic_fn() + bounded_total
+
         total_attempts = 1 + self._max_retries
         for attempt in range(total_attempts):
+            remaining = deadline - self._monotonic_fn()
+            if remaining <= 0:
+                raise ModelError(
+                    ModelErrorCode.TIMEOUT,
+                    "Model provider request exceeded maximum total duration.",
+                    retryable=True,
+                    status_code=504,
+                )
+            attempt_timeout = min(request.timeout_seconds, remaining)
             try:
                 raw = client.chat.completions.create(
                     model=request.model,
                     messages=payload_messages,
                     max_completion_tokens=request.max_output_tokens,
                     reasoning_effort=request.reasoning_effort,
-                    timeout=request.timeout_seconds,
+                    timeout=attempt_timeout,
                 )
                 return self._extract_response(raw, fallback_model=request.model)
 
@@ -177,7 +206,7 @@ class GroqModelClient:
 
             except groq.APITimeoutError as exc:
                 if attempt < self._max_retries:
-                    self._sleep_fn(_compute_backoff(attempt))
+                    self._sleep_within_budget(_compute_backoff(attempt), deadline)
                     continue
                 raise ModelError(
                     ModelErrorCode.TIMEOUT,
@@ -199,7 +228,7 @@ class GroqModelClient:
                     wait_seconds = (
                         retry_after if retry_after is not None else _compute_backoff(attempt)
                     )
-                    self._sleep_fn(wait_seconds)
+                    self._sleep_within_budget(wait_seconds, deadline)
                     continue
                 raise ModelError(
                     ModelErrorCode.RATE_LIMITED,
@@ -210,7 +239,7 @@ class GroqModelClient:
 
             except groq.APIConnectionError as exc:
                 if attempt < self._max_retries:
-                    self._sleep_fn(_compute_backoff(attempt))
+                    self._sleep_within_budget(_compute_backoff(attempt), deadline)
                     continue
                 raise ModelError(
                     ModelErrorCode.TRANSIENT_FAILURE,
@@ -234,7 +263,7 @@ class GroqModelClient:
                         wait_seconds = (
                             retry_after if retry_after is not None else _compute_backoff(attempt)
                         )
-                        self._sleep_fn(wait_seconds)
+                        self._sleep_within_budget(wait_seconds, deadline)
                         continue
                     raise ModelError(
                         ModelErrorCode.TRANSIENT_FAILURE,

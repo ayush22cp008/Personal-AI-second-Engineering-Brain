@@ -311,3 +311,85 @@ def test_5xx_retry_after_over_cap_stops_immediately() -> None:
     assert exc_info.value.retryable is False
     assert sleeps == []
     assert mock_sdk.chat.completions.create.call_count == 1
+
+
+def test_5xx_http_date_retry_after_over_cap_stops_immediately() -> None:
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+
+    future = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=60), usegmt=True)
+    err_503 = groq.InternalServerError(
+        "temp unavailable",
+        response=_http_response(503, {"Retry-After": future}),
+        body=None,
+    )
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = err_503
+    sleeps: list[float] = []
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=sleeps.append)
+
+    with pytest.raises(ModelError) as exc_info:
+        adapter.generate(_request())
+
+    assert exc_info.value.code == ModelErrorCode.TRANSIENT_FAILURE
+    assert exc_info.value.retryable is False
+    assert sleeps == []
+    assert mock_sdk.chat.completions.create.call_count == 1
+
+
+def test_total_duration_exceeded_stops_before_sleep() -> None:
+    # clock starts at 0, deadline = 3.0; after 1st attempt clock is 2.5 (remaining 0.5 < Retry-After 2.0)
+    ticks = iter([0.0, 0.0, 2.5])
+    err_503 = groq.InternalServerError(
+        "temp unavailable",
+        response=_http_response(503, {"Retry-After": "2"}),
+        body=None,
+    )
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = err_503
+    sleeps: list[float] = []
+    adapter = GroqModelClient(
+        api_key="gsk_secret",
+        client=mock_sdk,
+        sleep_fn=sleeps.append,
+        monotonic_fn=lambda: next(ticks),
+    )
+    req = ModelRequest(
+        messages=_request().messages,
+        model="openai/gpt-oss-120b",
+        max_output_tokens=256,
+        timeout_seconds=10.0,
+        max_total_duration_seconds=3.0,
+    )
+
+    with pytest.raises(ModelError) as exc_info:
+        adapter.generate(req)
+
+    assert exc_info.value.code == ModelErrorCode.TIMEOUT
+    assert sleeps == []
+    assert mock_sdk.chat.completions.create.call_count == 1
+
+
+def test_total_duration_clamps_per_attempt_timeout() -> None:
+    # deadline = 4.0, remaining = 4.0 < per-attempt timeout 30.0
+    ticks = iter([0.0, 0.0])
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.return_value = _ok_completion("ok")
+    adapter = GroqModelClient(
+        api_key="gsk_secret",
+        client=mock_sdk,
+        sleep_fn=lambda _: None,
+        monotonic_fn=lambda: next(ticks),
+    )
+    req = ModelRequest(
+        messages=_request().messages,
+        model="openai/gpt-oss-120b",
+        max_output_tokens=256,
+        timeout_seconds=30.0,
+        max_total_duration_seconds=4.0,
+    )
+
+    resp = adapter.generate(req)
+
+    assert resp.content == "ok"
+    assert mock_sdk.chat.completions.create.call_args.kwargs["timeout"] == 4.0

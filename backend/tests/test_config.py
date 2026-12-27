@@ -29,6 +29,7 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.model_max_retries == 2
     assert settings.model_retry_after_cap_seconds == 30.0
     assert settings.model_timeout_seconds == 30.0
+    assert settings.model_max_total_duration_seconds == 90.0
 
 
 @pytest.mark.parametrize(
@@ -38,6 +39,10 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         ("MODEL_TIMEOUT_SECONDS", "not-a-number"),
         ("MODEL_TIMEOUT_SECONDS", "nan"),
         ("MODEL_TIMEOUT_SECONDS", "inf"),
+        ("MODEL_MAX_TOTAL_DURATION_SECONDS", "0"),
+        ("MODEL_MAX_TOTAL_DURATION_SECONDS", "nan"),
+        ("MODEL_MAX_TOTAL_DURATION_SECONDS", "inf"),
+        ("MODEL_MAX_TOTAL_DURATION_SECONDS", "121"),
         ("MODEL_MAX_RETRIES", "3"),
         ("MODEL_MAX_RETRIES", "-1"),
         ("MODEL_RETRY_AFTER_CAP_SECONDS", "31"),

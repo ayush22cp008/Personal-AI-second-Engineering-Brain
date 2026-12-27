@@ -6,6 +6,8 @@ from dotenv import load_dotenv
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 DEFAULT_MODEL_TIMEOUT_SECONDS = 30.0
+DEFAULT_MODEL_MAX_TOTAL_DURATION_SECONDS = 90.0
+MAX_TOTAL_DURATION_CEILING_SECONDS = 120.0
 DEFAULT_MODEL_MAX_RETRIES = 2
 DEFAULT_MODEL_RETRY_AFTER_CAP_SECONDS = 30.0
 DEFAULT_MODEL_MAX_OUTPUT_TOKENS = 2048
@@ -24,12 +26,19 @@ class Settings:
     model_retry_after_cap_seconds: float
     model_max_output_tokens: int
     model_reasoning_effort: str = DEFAULT_MODEL_REASONING_EFFORT
+    model_max_total_duration_seconds: float = DEFAULT_MODEL_MAX_TOTAL_DURATION_SECONDS
 
     def __post_init__(self) -> None:
         if not self.groq_model.strip():
             raise ValueError("GROQ_MODEL must not be empty.")
         if not math.isfinite(self.model_timeout_seconds) or self.model_timeout_seconds <= 0:
             raise ValueError("MODEL_TIMEOUT_SECONDS must be a finite number greater than 0.")
+        if not math.isfinite(self.model_max_total_duration_seconds) or not (
+            0 < self.model_max_total_duration_seconds <= MAX_TOTAL_DURATION_CEILING_SECONDS
+        ):
+            raise ValueError(
+                "MODEL_MAX_TOTAL_DURATION_SECONDS must be a finite number between 0 (exclusive) and 120."
+            )
         if not (0 <= self.model_max_retries <= 2):
             raise ValueError("MODEL_MAX_RETRIES must be between 0 and 2.")
         if not math.isfinite(self.model_retry_after_cap_seconds) or not (
@@ -93,4 +102,8 @@ def load_settings() -> Settings:
             "MODEL_MAX_OUTPUT_TOKENS", DEFAULT_MODEL_MAX_OUTPUT_TOKENS
         ),
         model_reasoning_effort=raw_effort,
+        model_max_total_duration_seconds=_parse_float(
+            "MODEL_MAX_TOTAL_DURATION_SECONDS",
+            DEFAULT_MODEL_MAX_TOTAL_DURATION_SECONDS,
+        ),
     )

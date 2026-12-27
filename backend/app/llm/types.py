@@ -48,6 +48,7 @@ class ModelRequest:
     model: str
     max_output_tokens: int = 2048
     timeout_seconds: float = 30.0
+    max_total_duration_seconds: float = 90.0
     reasoning_effort: ReasoningEffort = "medium"
 
 
