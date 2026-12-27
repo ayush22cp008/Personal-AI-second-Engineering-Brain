@@ -1,0 +1,33 @@
+# Dependencies
+frontend/node_modules/
+node_modules/
+
+# Next.js build outputs
+frontend/.next/
+frontend/out/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+
+# Python virtual environments and caches
+backend/.venv/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local environment files (keep example templates)
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Logs and OS/editor files
+*.log
+.DS_Store
+Thumbs.db
