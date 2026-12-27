@@ -337,14 +337,27 @@ def test_5xx_http_date_retry_after_over_cap_stops_immediately() -> None:
     assert mock_sdk.chat.completions.create.call_count == 1
 
 
-def test_5xx_http_date_retry_after_under_cap_retries() -> None:
+def test_5xx_http_date_retry_after_under_cap_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     from datetime import datetime, timedelta, timezone
     from email.utils import format_datetime
 
-    future = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=5), usegmt=True)
+    import app.llm.groq_adapter as groq_adapter
+
+    fixed_now = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return fixed_now.replace(tzinfo=None)
+            return fixed_now.astimezone(tz)
+
+    monkeypatch.setattr(groq_adapter, "datetime", FrozenDateTime)
+    retry_at = fixed_now + timedelta(seconds=5)
+    retry_after = format_datetime(retry_at, usegmt=True)
     err_503 = groq.InternalServerError(
         "temp unavailable",
-        response=_http_response(503, {"Retry-After": future}),
+        response=_http_response(503, {"Retry-After": retry_after}),
         body=None,
     )
     mock_sdk = MagicMock()
@@ -356,8 +369,8 @@ def test_5xx_http_date_retry_after_under_cap_retries() -> None:
 
     assert resp.content == "ok after http-date"
     assert mock_sdk.chat.completions.create.call_count == 2
-    assert len(sleeps) == 1
-    assert 0.0 < sleeps[0] <= 30.0
+    # The exact HTTP-date delay must be honored; ordinary exponential backoff is < 1 second.
+    assert sleeps == [5.0]
 
 
 def test_total_duration_exceeded_stops_before_sleep() -> None:
