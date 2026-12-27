@@ -1,0 +1,179 @@
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import groq
+import httpx
+import pytest
+
+from app.llm.groq_adapter import GroqModelClient
+from app.llm.types import ModelError, ModelErrorCode, ModelMessage, ModelRequest
+
+
+def _request() -> ModelRequest:
+    return ModelRequest(
+        messages=(
+            ModelMessage(role="system", content="system"),
+            ModelMessage(role="user", content="hello"),
+        ),
+        model="openai/gpt-oss-120b",
+        max_output_tokens=256,
+        timeout_seconds=10.0,
+    )
+
+
+def _http_response(status_code: int, headers: dict[str, str] | None = None) -> httpx.Response:
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    return httpx.Response(status_code=status_code, headers=headers or {}, request=req)
+
+
+def _ok_completion(content: str = "ok response", finish_reason: str = "stop") -> SimpleNamespace:
+    return SimpleNamespace(
+        model="openai/gpt-oss-120b",
+        choices=[
+            SimpleNamespace(
+                finish_reason=finish_reason,
+                message=SimpleNamespace(content=content),
+            )
+        ],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+    )
+
+
+def test_success_maps_content_and_usage() -> None:
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.return_value = _ok_completion("hello world")
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=lambda _: None)
+
+    resp = adapter.generate(_request())
+
+    assert resp.content == "hello world"
+    assert resp.model == "openai/gpt-oss-120b"
+    assert resp.finish_reason == "stop"
+    assert resp.usage is not None
+    assert resp.usage.total_tokens == 15
+    assert mock_sdk.chat.completions.create.call_count == 1
+
+
+def test_empty_output_raises_normalized_error() -> None:
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.return_value = _ok_completion(content="   ")
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=lambda _: None)
+
+    with pytest.raises(ModelError) as exc_info:
+        adapter.generate(_request())
+
+    assert exc_info.value.code == ModelErrorCode.EMPTY_OUTPUT
+    assert mock_sdk.chat.completions.create.call_count == 1
+
+
+def test_truncated_output_raises_normalized_error() -> None:
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.return_value = _ok_completion(
+        content="partial", finish_reason="length"
+    )
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=lambda _: None)
+
+    with pytest.raises(ModelError) as exc_info:
+        adapter.generate(_request())
+
+    assert exc_info.value.code == ModelErrorCode.TRUNCATED_OUTPUT
+
+
+def test_transient_500_retries_max_two_times_and_succeeds() -> None:
+    err_500 = groq.InternalServerError(
+        "upstream boom", response=_http_response(500), body={"error": "secret"}
+    )
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = [err_500, err_500, _ok_completion("recovered")]
+    sleeps: list[float] = []
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=sleeps.append)
+
+    resp = adapter.generate(_request())
+
+    assert resp.content == "recovered"
+    assert mock_sdk.chat.completions.create.call_count == 3
+    assert len(sleeps) == 2
+
+
+def test_rate_limit_respects_retry_after_under_cap() -> None:
+    err_429 = groq.RateLimitError(
+        "slow down", response=_http_response(429, {"Retry-After": "1"}), body=None
+    )
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = [err_429, _ok_completion("ok after wait")]
+    sleeps: list[float] = []
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=sleeps.append)
+
+    resp = adapter.generate(_request())
+
+    assert resp.content == "ok after wait"
+    assert sleeps == [1.0]
+    assert mock_sdk.chat.completions.create.call_count == 2
+
+
+def test_rate_limit_over_30s_stops_without_retrying() -> None:
+    err_429 = groq.RateLimitError(
+        "slow down", response=_http_response(429, {"Retry-After": "45"}), body=None
+    )
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = err_429
+    sleeps: list[float] = []
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=sleeps.append)
+
+    with pytest.raises(ModelError) as exc_info:
+        adapter.generate(_request())
+
+    assert exc_info.value.code == ModelErrorCode.RATE_LIMITED
+    assert exc_info.value.retryable is False
+    assert sleeps == []
+    assert mock_sdk.chat.completions.create.call_count == 1
+
+
+def test_auth_error_never_retried_and_no_secret_leak() -> None:
+    err_401 = groq.AuthenticationError(
+        "invalid api key gsk_super_secret_12345",
+        response=_http_response(401),
+        body={"raw": "gsk_super_secret_12345"},
+    )
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = err_401
+    adapter = GroqModelClient(api_key="gsk_super_secret_12345", client=mock_sdk, sleep_fn=lambda _: None)
+
+    with pytest.raises(ModelError) as exc_info:
+        adapter.generate(_request())
+
+    assert exc_info.value.code == ModelErrorCode.AUTH_ERROR
+    assert exc_info.value.retryable is False
+    assert "gsk_super_secret_12345" not in exc_info.value.message
+    assert mock_sdk.chat.completions.create.call_count == 1
+
+
+def test_invalid_request_never_retried() -> None:
+    err_400 = groq.BadRequestError(
+        "bad payload", response=_http_response(400), body=None
+    )
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = err_400
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=lambda _: None)
+
+    with pytest.raises(ModelError) as exc_info:
+        adapter.generate(_request())
+
+    assert exc_info.value.code == ModelErrorCode.INVALID_REQUEST
+    assert mock_sdk.chat.completions.create.call_count == 1
+
+
+def test_timeout_retries_max_two_times_then_raises_timeout() -> None:
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    err_timeout = groq.APITimeoutError(request=req)
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = err_timeout
+    sleeps: list[float] = []
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=sleeps.append)
+
+    with pytest.raises(ModelError) as exc_info:
+        adapter.generate(_request())
+
+    assert exc_info.value.code == ModelErrorCode.TIMEOUT
+    assert mock_sdk.chat.completions.create.call_count == 3
+    assert len(sleeps) == 2
