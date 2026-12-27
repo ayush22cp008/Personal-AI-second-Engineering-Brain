@@ -52,6 +52,10 @@ def test_success_maps_content_and_usage() -> None:
     assert resp.usage is not None
     assert resp.usage.total_tokens == 15
     assert mock_sdk.chat.completions.create.call_count == 1
+    kwargs = mock_sdk.chat.completions.create.call_args.kwargs
+    assert kwargs["max_completion_tokens"] == 256
+    assert "max_tokens" not in kwargs
+    assert kwargs["reasoning_effort"] == "medium"
 
 
 def test_empty_output_raises_normalized_error() -> None:
@@ -177,3 +181,95 @@ def test_timeout_retries_max_two_times_then_raises_timeout() -> None:
     assert exc_info.value.code == ModelErrorCode.TIMEOUT
     assert mock_sdk.chat.completions.create.call_count == 3
     assert len(sleeps) == 2
+
+
+def test_connection_error_retries_exhausted() -> None:
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    err_conn = groq.APIConnectionError(request=req)
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = err_conn
+    sleeps: list[float] = []
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=sleeps.append)
+
+    with pytest.raises(ModelError) as exc_info:
+        adapter.generate(_request())
+
+    assert exc_info.value.code == ModelErrorCode.TRANSIENT_FAILURE
+    assert exc_info.value.retryable is True
+    assert mock_sdk.chat.completions.create.call_count == 3
+    assert len(sleeps) == 2
+
+
+def test_rate_limit_retries_exhausted() -> None:
+    err_429 = groq.RateLimitError(
+        "slow down", response=_http_response(429, {"Retry-After": "1"}), body=None
+    )
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = err_429
+    sleeps: list[float] = []
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=sleeps.append)
+
+    with pytest.raises(ModelError) as exc_info:
+        adapter.generate(_request())
+
+    assert exc_info.value.code == ModelErrorCode.RATE_LIMITED
+    assert mock_sdk.chat.completions.create.call_count == 3
+    assert sleeps == [1.0, 1.0]
+
+
+def test_rate_limit_http_date_over_cap_stops_immediately() -> None:
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+
+    future = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=60), usegmt=True)
+    err_429 = groq.RateLimitError(
+        "slow down", response=_http_response(429, {"Retry-After": future}), body=None
+    )
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = err_429
+    sleeps: list[float] = []
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=sleeps.append)
+
+    with pytest.raises(ModelError) as exc_info:
+        adapter.generate(_request())
+
+    assert exc_info.value.code == ModelErrorCode.RATE_LIMITED
+    assert exc_info.value.retryable is False
+    assert sleeps == []
+    assert mock_sdk.chat.completions.create.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "exc_factory,expected_code",
+    [
+        (
+            lambda: groq.PermissionDeniedError(
+                "forbidden", response=_http_response(403), body=None
+            ),
+            ModelErrorCode.AUTH_ERROR,
+        ),
+        (
+            lambda: groq.NotFoundError(
+                "not found", response=_http_response(404), body=None
+            ),
+            ModelErrorCode.INVALID_REQUEST,
+        ),
+        (
+            lambda: groq.UnprocessableEntityError(
+                "invalid", response=_http_response(422), body=None
+            ),
+            ModelErrorCode.INVALID_REQUEST,
+        ),
+    ],
+)
+def test_non_retryable_provider_errors(exc_factory, expected_code: ModelErrorCode) -> None:
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = exc_factory()
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=lambda _: None)
+
+    with pytest.raises(ModelError) as exc_info:
+        adapter.generate(_request())
+
+    assert exc_info.value.code == expected_code
+    assert exc_info.value.retryable is False
+    assert mock_sdk.chat.completions.create.call_count == 1

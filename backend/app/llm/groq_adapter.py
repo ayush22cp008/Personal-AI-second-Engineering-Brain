@@ -1,5 +1,7 @@
+import email.utils
 import random
 import time
+from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 import groq
@@ -25,10 +27,20 @@ def _parse_retry_after_seconds(exc: Exception) -> Optional[float]:
     raw = headers.get("retry-after") or headers.get("Retry-After")
     if raw is None:
         return None
+    text = str(raw).strip()
+    if not text:
+        return None
     try:
-        value = float(str(raw).strip())
-        return max(0.0, value)
-    except (TypeError, ValueError):
+        return max(0.0, float(text))
+    except ValueError:
+        pass
+    try:
+        retry_dt = email.utils.parsedate_to_datetime(text)
+        if retry_dt.tzinfo is None:
+            retry_dt = retry_dt.replace(tzinfo=timezone.utc)
+        delta = (retry_dt - datetime.now(timezone.utc)).total_seconds()
+        return max(0.0, delta)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -134,7 +146,8 @@ class GroqModelClient:
                 raw = client.chat.completions.create(
                     model=request.model,
                     messages=payload_messages,
-                    max_tokens=request.max_output_tokens,
+                    max_completion_tokens=request.max_output_tokens,
+                    reasoning_effort=request.reasoning_effort,
                     timeout=request.timeout_seconds,
                 )
                 return self._extract_response(raw, fallback_model=request.model)

@@ -53,6 +53,7 @@ def test_model_service_passes_approved_model_and_config() -> None:
     assert fake.last_request.model == "openai/gpt-oss-120b"
     assert fake.last_request.max_output_tokens == 512
     assert fake.last_request.timeout_seconds == 15.0
+    assert fake.last_request.reasoning_effort == "medium"
     assert [m.role for m in fake.last_request.messages] == ["system", "user"]
 
 

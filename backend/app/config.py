@@ -4,6 +4,12 @@ from dataclasses import dataclass
 from dotenv import load_dotenv
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+DEFAULT_MODEL_TIMEOUT_SECONDS = 30.0
+DEFAULT_MODEL_MAX_RETRIES = 2
+DEFAULT_MODEL_RETRY_AFTER_CAP_SECONDS = 30.0
+DEFAULT_MODEL_MAX_OUTPUT_TOKENS = 2048
+DEFAULT_MODEL_REASONING_EFFORT = "medium"
+ALLOWED_REASONING_EFFORTS = frozenset({"low", "medium", "high"})
 
 
 @dataclass(frozen=True)
@@ -16,27 +22,70 @@ class Settings:
     model_max_retries: int
     model_retry_after_cap_seconds: float
     model_max_output_tokens: int
+    model_reasoning_effort: str = DEFAULT_MODEL_REASONING_EFFORT
+
+    def __post_init__(self) -> None:
+        if not self.groq_model.strip():
+            raise ValueError("GROQ_MODEL must not be empty.")
+        if self.model_timeout_seconds <= 0:
+            raise ValueError("MODEL_TIMEOUT_SECONDS must be greater than 0.")
+        if not (0 <= self.model_max_retries <= 2):
+            raise ValueError("MODEL_MAX_RETRIES must be between 0 and 2.")
+        if not (0 <= self.model_retry_after_cap_seconds <= 30):
+            raise ValueError("MODEL_RETRY_AFTER_CAP_SECONDS must be between 0 and 30.")
+        if self.model_max_output_tokens < 1:
+            raise ValueError("MODEL_MAX_OUTPUT_TOKENS must be at least 1.")
+        if self.model_reasoning_effort not in ALLOWED_REASONING_EFFORTS:
+            raise ValueError(
+                "MODEL_REASONING_EFFORT must be one of: low, medium, high."
+            )
 
     @property
     def is_development(self) -> bool:
         return self.app_env.strip().lower() == "development"
 
 
+def _parse_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return float(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a valid number.") from exc
+
+
+def _parse_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a valid integer.") from exc
+
+
 def load_settings() -> Settings:
     load_dotenv()
-    raw_env = os.getenv("APP_ENV", "")
-    raw_timeout = float(os.getenv("MODEL_TIMEOUT_SECONDS", "30"))
-    raw_retries = int(os.getenv("MODEL_MAX_RETRIES", "2"))
-    raw_cap = float(os.getenv("MODEL_RETRY_AFTER_CAP_SECONDS", "30"))
-    raw_max_tokens = int(os.getenv("MODEL_MAX_OUTPUT_TOKENS", "1024"))
-
+    raw_effort = (
+        os.getenv("MODEL_REASONING_EFFORT", DEFAULT_MODEL_REASONING_EFFORT)
+        .strip()
+        .lower()
+    )
     return Settings(
         app_name=os.getenv("APP_NAME", "Personal AI Engineering Brain"),
-        app_env=raw_env,
+        app_env=os.getenv("APP_ENV", ""),
         groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
-        groq_model=os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip() or DEFAULT_GROQ_MODEL,
-        model_timeout_seconds=max(1.0, raw_timeout),
-        model_max_retries=max(0, min(raw_retries, 2)),
-        model_retry_after_cap_seconds=max(0.0, min(raw_cap, 30.0)),
-        model_max_output_tokens=max(1, raw_max_tokens),
+        groq_model=os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip(),
+        model_timeout_seconds=_parse_float(
+            "MODEL_TIMEOUT_SECONDS", DEFAULT_MODEL_TIMEOUT_SECONDS
+        ),
+        model_max_retries=_parse_int("MODEL_MAX_RETRIES", DEFAULT_MODEL_MAX_RETRIES),
+        model_retry_after_cap_seconds=_parse_float(
+            "MODEL_RETRY_AFTER_CAP_SECONDS", DEFAULT_MODEL_RETRY_AFTER_CAP_SECONDS
+        ),
+        model_max_output_tokens=_parse_int(
+            "MODEL_MAX_OUTPUT_TOKENS", DEFAULT_MODEL_MAX_OUTPUT_TOKENS
+        ),
+        model_reasoning_effort=raw_effort,
     )

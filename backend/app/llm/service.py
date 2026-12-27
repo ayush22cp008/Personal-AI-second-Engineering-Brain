@@ -27,5 +27,6 @@ class ModelService:
             model=self._settings.groq_model,
             max_output_tokens=self._settings.model_max_output_tokens,
             timeout_seconds=self._settings.model_timeout_seconds,
+            reasoning_effort=self._settings.model_reasoning_effort,  # type: ignore[arg-type]
         )
         return self._client.generate(request)

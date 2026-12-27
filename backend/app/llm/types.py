@@ -3,6 +3,7 @@ from enum import Enum
 from typing import Literal, Optional
 
 MessageRole = Literal["system", "user", "assistant"]
+ReasoningEffort = Literal["low", "medium", "high"]
 
 
 class ModelErrorCode(str, Enum):
@@ -45,8 +46,9 @@ class ModelMessage:
 class ModelRequest:
     messages: tuple[ModelMessage, ...]
     model: str
-    max_output_tokens: int = 1024
+    max_output_tokens: int = 2048
     timeout_seconds: float = 30.0
+    reasoning_effort: ReasoningEffort = "medium"
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,52 @@
+import pytest
+
+from app.config import (
+    DEFAULT_GROQ_MODEL,
+    DEFAULT_MODEL_MAX_OUTPUT_TOKENS,
+    DEFAULT_MODEL_REASONING_EFFORT,
+    load_settings,
+)
+
+
+def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in (
+        "APP_ENV",
+        "GROQ_API_KEY",
+        "GROQ_MODEL",
+        "MODEL_TIMEOUT_SECONDS",
+        "MODEL_MAX_RETRIES",
+        "MODEL_RETRY_AFTER_CAP_SECONDS",
+        "MODEL_MAX_OUTPUT_TOKENS",
+        "MODEL_REASONING_EFFORT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    settings = load_settings()
+
+    assert settings.groq_model == DEFAULT_GROQ_MODEL
+    assert settings.model_max_output_tokens == DEFAULT_MODEL_MAX_OUTPUT_TOKENS == 2048
+    assert settings.model_reasoning_effort == DEFAULT_MODEL_REASONING_EFFORT == "medium"
+    assert settings.model_max_retries == 2
+    assert settings.model_retry_after_cap_seconds == 30.0
+    assert settings.model_timeout_seconds == 30.0
+
+
+@pytest.mark.parametrize(
+    "env_key,env_val",
+    [
+        ("MODEL_TIMEOUT_SECONDS", "0"),
+        ("MODEL_TIMEOUT_SECONDS", "not-a-number"),
+        ("MODEL_MAX_RETRIES", "3"),
+        ("MODEL_MAX_RETRIES", "-1"),
+        ("MODEL_RETRY_AFTER_CAP_SECONDS", "31"),
+        ("MODEL_MAX_OUTPUT_TOKENS", "0"),
+        ("MODEL_REASONING_EFFORT", "invalid"),
+    ],
+)
+def test_load_settings_rejects_invalid_values(
+    monkeypatch: pytest.MonkeyPatch, env_key: str, env_val: str
+) -> None:
+    monkeypatch.setenv(env_key, env_val)
+
+    with pytest.raises(ValueError):
+        load_settings()
