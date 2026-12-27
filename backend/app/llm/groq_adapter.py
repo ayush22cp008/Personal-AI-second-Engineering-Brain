@@ -222,8 +222,19 @@ class GroqModelClient:
             except groq.APIStatusError as exc:
                 status = getattr(exc, "status_code", 500)
                 if 500 <= status < 600:
+                    retry_after = _parse_retry_after_seconds(exc)
+                    if retry_after is not None and retry_after > self._retry_after_cap_seconds:
+                        raise ModelError(
+                            ModelErrorCode.TRANSIENT_FAILURE,
+                            "Model provider server error requires waiting longer than 30 seconds.",
+                            retryable=False,
+                            status_code=status,
+                        ) from exc
                     if attempt < self._max_retries:
-                        self._sleep_fn(_compute_backoff(attempt))
+                        wait_seconds = (
+                            retry_after if retry_after is not None else _compute_backoff(attempt)
+                        )
+                        self._sleep_fn(wait_seconds)
                         continue
                     raise ModelError(
                         ModelErrorCode.TRANSIENT_FAILURE,

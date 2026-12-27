@@ -1,3 +1,4 @@
+import math
 import os
 from dataclasses import dataclass
 
@@ -27,12 +28,16 @@ class Settings:
     def __post_init__(self) -> None:
         if not self.groq_model.strip():
             raise ValueError("GROQ_MODEL must not be empty.")
-        if self.model_timeout_seconds <= 0:
-            raise ValueError("MODEL_TIMEOUT_SECONDS must be greater than 0.")
+        if not math.isfinite(self.model_timeout_seconds) or self.model_timeout_seconds <= 0:
+            raise ValueError("MODEL_TIMEOUT_SECONDS must be a finite number greater than 0.")
         if not (0 <= self.model_max_retries <= 2):
             raise ValueError("MODEL_MAX_RETRIES must be between 0 and 2.")
-        if not (0 <= self.model_retry_after_cap_seconds <= 30):
-            raise ValueError("MODEL_RETRY_AFTER_CAP_SECONDS must be between 0 and 30.")
+        if not math.isfinite(self.model_retry_after_cap_seconds) or not (
+            0 <= self.model_retry_after_cap_seconds <= 30
+        ):
+            raise ValueError(
+                "MODEL_RETRY_AFTER_CAP_SECONDS must be a finite number between 0 and 30."
+            )
         if self.model_max_output_tokens < 1:
             raise ValueError("MODEL_MAX_OUTPUT_TOKENS must be at least 1.")
         if self.model_reasoning_effort not in ALLOWED_REASONING_EFFORTS:

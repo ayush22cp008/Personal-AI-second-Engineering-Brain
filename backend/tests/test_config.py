@@ -36,9 +36,13 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     [
         ("MODEL_TIMEOUT_SECONDS", "0"),
         ("MODEL_TIMEOUT_SECONDS", "not-a-number"),
+        ("MODEL_TIMEOUT_SECONDS", "nan"),
+        ("MODEL_TIMEOUT_SECONDS", "inf"),
         ("MODEL_MAX_RETRIES", "3"),
         ("MODEL_MAX_RETRIES", "-1"),
         ("MODEL_RETRY_AFTER_CAP_SECONDS", "31"),
+        ("MODEL_RETRY_AFTER_CAP_SECONDS", "nan"),
+        ("MODEL_RETRY_AFTER_CAP_SECONDS", "inf"),
         ("MODEL_MAX_OUTPUT_TOKENS", "0"),
         ("MODEL_REASONING_EFFORT", "invalid"),
     ],

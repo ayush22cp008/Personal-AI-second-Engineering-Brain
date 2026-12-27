@@ -273,3 +273,41 @@ def test_non_retryable_provider_errors(exc_factory, expected_code: ModelErrorCod
     assert exc_info.value.code == expected_code
     assert exc_info.value.retryable is False
     assert mock_sdk.chat.completions.create.call_count == 1
+
+
+def test_5xx_respects_retry_after_under_cap() -> None:
+    err_503 = groq.InternalServerError(
+        "temp unavailable",
+        response=_http_response(503, {"Retry-After": "2"}),
+        body=None,
+    )
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = [err_503, _ok_completion("ok after 503")]
+    sleeps: list[float] = []
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=sleeps.append)
+
+    resp = adapter.generate(_request())
+
+    assert resp.content == "ok after 503"
+    assert sleeps == [2.0]
+    assert mock_sdk.chat.completions.create.call_count == 2
+
+
+def test_5xx_retry_after_over_cap_stops_immediately() -> None:
+    err_503 = groq.InternalServerError(
+        "temp unavailable",
+        response=_http_response(503, {"Retry-After": "60"}),
+        body=None,
+    )
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = err_503
+    sleeps: list[float] = []
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=sleeps.append)
+
+    with pytest.raises(ModelError) as exc_info:
+        adapter.generate(_request())
+
+    assert exc_info.value.code == ModelErrorCode.TRANSIENT_FAILURE
+    assert exc_info.value.retryable is False
+    assert sleeps == []
+    assert mock_sdk.chat.completions.create.call_count == 1
