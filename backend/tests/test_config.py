@@ -1,5 +1,6 @@
 import pytest
 
+import app.config as config
 from app.config import (
     DEFAULT_GROQ_MODEL,
     DEFAULT_MODEL_MAX_OUTPUT_TOKENS,
@@ -10,6 +11,7 @@ from app.config import (
 
 def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in (
+        "APP_NAME",
         "APP_ENV",
         "GROQ_API_KEY",
         "GROQ_MODEL",
@@ -18,8 +20,12 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         "MODEL_RETRY_AFTER_CAP_SECONDS",
         "MODEL_MAX_OUTPUT_TOKENS",
         "MODEL_REASONING_EFFORT",
+        "MODEL_MAX_TOTAL_DURATION_SECONDS",
     ):
         monkeypatch.delenv(key, raising=False)
+
+    # Keep this defaults test independent of a developer's local backend/.env file.
+    monkeypatch.setattr(config, "load_dotenv", lambda: None)
 
     settings = load_settings()
 
