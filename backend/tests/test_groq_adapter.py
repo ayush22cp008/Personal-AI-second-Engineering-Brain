@@ -337,6 +337,29 @@ def test_5xx_http_date_retry_after_over_cap_stops_immediately() -> None:
     assert mock_sdk.chat.completions.create.call_count == 1
 
 
+def test_5xx_http_date_retry_after_under_cap_retries() -> None:
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+
+    future = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=5), usegmt=True)
+    err_503 = groq.InternalServerError(
+        "temp unavailable",
+        response=_http_response(503, {"Retry-After": future}),
+        body=None,
+    )
+    mock_sdk = MagicMock()
+    mock_sdk.chat.completions.create.side_effect = [err_503, _ok_completion("ok after http-date")]
+    sleeps: list[float] = []
+    adapter = GroqModelClient(api_key="gsk_secret", client=mock_sdk, sleep_fn=sleeps.append)
+
+    resp = adapter.generate(_request())
+
+    assert resp.content == "ok after http-date"
+    assert mock_sdk.chat.completions.create.call_count == 2
+    assert len(sleeps) == 1
+    assert 0.0 < sleeps[0] <= 30.0
+
+
 def test_total_duration_exceeded_stops_before_sleep() -> None:
     # clock starts at 0, deadline = 3.0; after 1st attempt clock is 2.5 (remaining 0.5 < Retry-After 2.0)
     ticks = iter([0.0, 0.0, 2.5])
