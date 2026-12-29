@@ -105,4 +105,3 @@ def isolated_database():
                     connection.execute(delete(Conversation).where(Conversation.id.in_(owned_ids)))
         finally:
             engine.dispose()
-
