@@ -1,11 +1,16 @@
+from contextlib import asynccontextmanager
 from typing import Optional
 
 from fastapi import FastAPI
 
+from app.api.conversation_errors import register_conversation_errors
+from app.api.conversation_routes import create_conversation_router
 from app.api.dev_routes import create_dev_router
 from app.config import Settings, load_settings
+from app.db.session import DatabaseManager
 from app.llm.groq_adapter import GroqModelClient
 from app.llm.service import ModelService
+from app.services.conversations import ConversationService
 
 
 def create_app(
@@ -14,10 +19,23 @@ def create_app(
 ) -> FastAPI:
     resolved_settings = settings if settings is not None else load_settings()
 
+    database = DatabaseManager(resolved_settings.database_url)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            yield
+        finally:
+            database.dispose()
+
     fastapi_app = FastAPI(
         title=resolved_settings.app_name,
         version="0.2.0",
+        lifespan=lifespan,
     )
+    fastapi_app.state.database = database
+    register_conversation_errors(fastapi_app)
+    fastapi_app.include_router(create_conversation_router(ConversationService(database)))
 
     @fastapi_app.get("/api/v1/health")
     def health() -> dict[str, str]:

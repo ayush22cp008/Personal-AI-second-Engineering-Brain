@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from threading import Lock
 from typing import Iterator, Optional
 
 from sqlalchemy import Engine, create_engine
@@ -16,6 +17,7 @@ class DatabaseManager:
         self._database_url = (database_url or "").strip() or None
         self._engine: Optional[Engine] = None
         self._session_factory: Optional[sessionmaker[Session]] = None
+        self._lock = Lock()
 
     @property
     def is_configured(self) -> bool:
@@ -26,16 +28,19 @@ class DatabaseManager:
             return self._engine
         if not self._database_url:
             raise DatabaseUnavailableError("Database is not configured.")
-        self._engine = create_engine(
-            self._database_url,
-            hide_parameters=True,
-            pool_pre_ping=True,
-        )
-        self._session_factory = sessionmaker(
-            bind=self._engine,
-            autoflush=False,
-            expire_on_commit=False,
-        )
+        with self._lock:
+            if self._engine is None:
+                engine = create_engine(
+                    self._database_url,
+                    hide_parameters=True,
+                    pool_pre_ping=True,
+                )
+                self._session_factory = sessionmaker(
+                    bind=engine,
+                    autoflush=False,
+                    expire_on_commit=False,
+                )
+                self._engine = engine
         return self._engine
 
     def get_session_factory(self) -> sessionmaker[Session]:
