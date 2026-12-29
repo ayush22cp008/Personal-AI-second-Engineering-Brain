@@ -1,6 +1,7 @@
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Optional
 
 from dotenv import load_dotenv
 
@@ -19,14 +20,15 @@ ALLOWED_REASONING_EFFORTS = frozenset({"low", "medium", "high"})
 class Settings:
     app_name: str
     app_env: str
-    groq_api_key: str
-    groq_model: str
-    model_timeout_seconds: float
-    model_max_retries: int
-    model_retry_after_cap_seconds: float
-    model_max_output_tokens: int
+    groq_api_key: str = field(repr=False)
+    groq_model: str = DEFAULT_GROQ_MODEL
+    model_timeout_seconds: float = DEFAULT_MODEL_TIMEOUT_SECONDS
+    model_max_retries: int = DEFAULT_MODEL_MAX_RETRIES
+    model_retry_after_cap_seconds: float = DEFAULT_MODEL_RETRY_AFTER_CAP_SECONDS
+    model_max_output_tokens: int = DEFAULT_MODEL_MAX_OUTPUT_TOKENS
     model_reasoning_effort: str = DEFAULT_MODEL_REASONING_EFFORT
     model_max_total_duration_seconds: float = DEFAULT_MODEL_MAX_TOTAL_DURATION_SECONDS
+    database_url: Optional[str] = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not self.groq_model.strip():
@@ -106,4 +108,5 @@ def load_settings() -> Settings:
             "MODEL_MAX_TOTAL_DURATION_SECONDS",
             DEFAULT_MODEL_MAX_TOTAL_DURATION_SECONDS,
         ),
+        database_url=(os.getenv("DATABASE_URL") or "").strip() or None,
     )

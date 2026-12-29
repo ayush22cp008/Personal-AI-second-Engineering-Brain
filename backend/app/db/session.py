@@ -1,0 +1,60 @@
+from contextlib import contextmanager
+from typing import Iterator, Optional
+
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.orm import Session, sessionmaker
+
+
+class DatabaseUnavailableError(RuntimeError):
+    """Safe, credential-free error raised when the database is not configured or unavailable."""
+
+
+class DatabaseManager:
+    """Lazy synchronous SQLAlchemy engine and session lifecycle manager."""
+
+    def __init__(self, database_url: Optional[str]) -> None:
+        self._database_url = (database_url or "").strip() or None
+        self._engine: Optional[Engine] = None
+        self._session_factory: Optional[sessionmaker[Session]] = None
+
+    @property
+    def is_configured(self) -> bool:
+        return self._database_url is not None
+
+    def get_engine(self) -> Engine:
+        if self._engine is not None:
+            return self._engine
+        if not self._database_url:
+            raise DatabaseUnavailableError("Database is not configured.")
+        self._engine = create_engine(
+            self._database_url,
+            hide_parameters=True,
+            pool_pre_ping=True,
+        )
+        self._session_factory = sessionmaker(
+            bind=self._engine,
+            autoflush=False,
+            expire_on_commit=False,
+        )
+        return self._engine
+
+    def get_session_factory(self) -> sessionmaker[Session]:
+        if self._session_factory is None:
+            self.get_engine()
+        assert self._session_factory is not None
+        return self._session_factory
+
+    @contextmanager
+    def session(self) -> Iterator[Session]:
+        factory = self.get_session_factory()
+        db_session = factory()
+        try:
+            yield db_session
+        finally:
+            db_session.close()
+
+    def dispose(self) -> None:
+        if self._engine is not None:
+            self._engine.dispose()
+            self._engine = None
+            self._session_factory = None
