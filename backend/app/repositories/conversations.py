@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.db.models import Conversation, Message
@@ -18,6 +18,13 @@ class ConversationRepository:
 
     def get(self, conversation_id: UUID) -> Conversation | None:
         return self.session.get(Conversation, conversation_id)
+
+    def touch(self, conversation_id: UUID) -> None:
+        self.session.execute(
+            update(Conversation)
+            .where(Conversation.id == conversation_id)
+            .values(updated_at=func.greatest(Conversation.updated_at, func.clock_timestamp()))
+        )
 
     def list(self, limit: int, offset: int) -> list[tuple[Conversation, int]]:
         count = (
