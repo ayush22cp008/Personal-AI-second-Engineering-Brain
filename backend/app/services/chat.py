@@ -16,6 +16,10 @@ from app.schemas.chat import ChatResponse, CompletedAssistantMessage, CompletedU
 from app.services.conversations import ConversationNotFoundError
 
 
+class MessageNotFoundError(Exception):
+    pass
+
+
 class MessageStateConflict(Exception):
     def __init__(self, message_id: UUID, status: str | None) -> None:
         self.message_id = message_id
@@ -66,6 +70,24 @@ class ChatService:
                 raise MessageStateConflict(message_id, messages.user_status(message_id))
             ConversationRepository(session).touch(conversation_id)
 
+        return self._generate(message_id, attempt_id, content)
+
+    def retry(self, message_id: UUID) -> ChatResponse:
+        attempt_id = uuid4()
+        with self._transaction() as session:
+            messages = ChatRepository(session)
+            claimed = messages.claim_retry(message_id, attempt_id)
+            if claimed is None:
+                status = messages.message_status(message_id)
+                if status is None:
+                    raise MessageNotFoundError()
+                raise MessageStateConflict(message_id, status)
+            content = claimed.content
+            ConversationRepository(session).touch(claimed.conversation_id)
+
+        return self._generate(message_id, attempt_id, content)
+
+    def _generate(self, message_id: UUID, attempt_id: UUID, content: str) -> ChatResponse:
         try:
             result = self.model_service_factory().generate_single_turn(content)
         except ModelError as exc:
