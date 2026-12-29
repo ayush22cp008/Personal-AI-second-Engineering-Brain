@@ -9,7 +9,7 @@ from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, delete, inspect, select, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -59,7 +59,7 @@ def test_database_error_does_not_expose_details(monkeypatch, caplog) -> None:
         raise OperationalError("private SQL", {}, Exception("private credentials and message"))
 
     monkeypatch.setattr("app.db.session.create_engine", fail_engine)
-    with caplog.at_level(logging.WARNING), TestClient(create_app(settings("configured"))) as client:
+    with caplog.at_level(logging.WARNING), TestClient(create_app(settings("postgresql+psycopg://localhost/test"))) as client:
         response = client.get("/api/v1/conversations")
     assert_error(response, 503, "DATABASE_UNAVAILABLE")
     assert "private" not in response.text
@@ -72,9 +72,39 @@ def test_unexpected_database_error_is_safe(monkeypatch, caplog) -> None:
         raise SQLAlchemyError("private details")
 
     monkeypatch.setattr("app.db.session.create_engine", fail_engine)
-    with caplog.at_level(logging.WARNING), TestClient(create_app(settings("configured"))) as client:
+    with caplog.at_level(logging.WARNING), TestClient(create_app(settings("postgresql+psycopg://localhost/test"))) as client:
         response = client.get("/api/v1/conversations")
     assert_error(response, 500, "DATABASE_ERROR")
+    assert "private" not in response.text
+    assert "private" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["private-invalid-url", "postgresql+psycopg://localhost:private-port/test", "private-dialect://localhost/test"],
+)
+def test_invalid_database_url_returns_safe_503(url, caplog) -> None:
+    with caplog.at_level(logging.WARNING), TestClient(
+        create_app(settings(url)), raise_server_exceptions=False
+    ) as client:
+        assert client.get("/api/v1/health").status_code == 200
+        response = client.get("/api/v1/conversations")
+    assert_error(response, 503, "DATABASE_UNAVAILABLE")
+    assert response.json()["retryable"] is True
+    assert "private" not in response.text
+    assert "private" not in caplog.text
+
+
+def test_database_pool_timeout_returns_safe_503(monkeypatch, caplog) -> None:
+    def fail_checkout(session, *args, **kwargs):
+        raise PoolTimeoutError("private pool details")
+
+    monkeypatch.setattr(Session, "execute", fail_checkout)
+    url = "postgresql+psycopg://localhost/test"
+    with caplog.at_level(logging.WARNING), TestClient(create_app(settings(url))) as client:
+        response = client.get("/api/v1/conversations")
+    assert_error(response, 503, "DATABASE_UNAVAILABLE")
+    assert response.json()["retryable"] is True
     assert "private" not in response.text
     assert "private" not in caplog.text
 
@@ -182,9 +212,10 @@ def test_postgres_conversations_and_app_recreation(isolated_database) -> None:
     with TestClient(create_app(settings(url))) as client:
         for _ in range(2):
             response = client.post("/api/v1/conversations", json={})
+            if response.status_code == 201:
+                owned_ids.append(UUID(response.json()["id"]))
             assert response.status_code == 201
             assert set(response.json()) == {"id", "created_at", "updated_at"}
-            owned_ids.append(UUID(response.json()["id"]))
         empty = client.get(f"/api/v1/conversations/{owned_ids[1]}").json()
         assert empty["messages"] == []
         assert_error(client.get(f"/api/v1/conversations/{uuid4()}"), 404, "CONVERSATION_NOT_FOUND")

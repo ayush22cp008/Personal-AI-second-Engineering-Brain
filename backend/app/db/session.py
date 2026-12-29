@@ -3,6 +3,8 @@ from threading import Lock
 from typing import Iterator, Optional
 
 from sqlalchemy import Engine, create_engine
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError, NoSuchModuleError
 from sqlalchemy.orm import Session, sessionmaker
 
 
@@ -30,11 +32,18 @@ class DatabaseManager:
             raise DatabaseUnavailableError("Database is not configured.")
         with self._lock:
             if self._engine is None:
-                engine = create_engine(
-                    self._database_url,
-                    hide_parameters=True,
-                    pool_pre_ping=True,
-                )
+                try:
+                    url = make_url(self._database_url)
+                except (ArgumentError, ValueError):
+                    raise DatabaseUnavailableError("Invalid database URL.") from None
+                try:
+                    engine = create_engine(
+                        url,
+                        hide_parameters=True,
+                        pool_pre_ping=True,
+                    )
+                except NoSuchModuleError:
+                    raise DatabaseUnavailableError("Unsupported database dialect.") from None
                 self._session_factory = sessionmaker(
                     bind=engine,
                     autoflush=False,

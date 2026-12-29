@@ -4,7 +4,8 @@ import re
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import ArgumentError, DisconnectionError, InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import DisconnectionError, InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.db.session import DatabaseUnavailableError
 from app.schemas.conversations import ApiError
@@ -33,7 +34,8 @@ def register_conversation_errors(app: FastAPI) -> None:
         state = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
         safe_state = state if isinstance(state, str) and re.fullmatch(r"[A-Z0-9]{5}", state) else None
         logger.warning("Database error type=%s sqlstate=%s", type(exc).__name__, safe_state)
-        if isinstance(exc, (ArgumentError, DisconnectionError, InterfaceError, OperationalError)) or getattr(exc, "connection_invalidated", False):
+        unavailable = (DisconnectionError, InterfaceError, OperationalError, PoolTimeoutError)
+        if isinstance(exc, unavailable) or getattr(exc, "connection_invalidated", False):
             return error_response("DATABASE_UNAVAILABLE", "Database unavailable.", 503, True)
         return error_response("DATABASE_ERROR", "Database operation failed.", 500)
 
