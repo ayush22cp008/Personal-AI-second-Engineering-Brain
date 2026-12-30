@@ -18,6 +18,7 @@ MODEL_HTTP_STATUS = {
 }
 
 CHAT_ERRORS = {code: {"model": ApiError} for code in (404, 409, 422, 429, 500, 502, 503, 504)}
+MANUAL_RETRY_CODES = {ModelErrorCode.RATE_LIMITED, ModelErrorCode.TRANSIENT_FAILURE}
 
 
 def chat_result(
@@ -40,7 +41,7 @@ def chat_result(
             exc.code.value,
             "Model generation failed.",
             MODEL_HTTP_STATUS.get(exc.code, 502),
-            exc.retryable,
+            exc.retryable or exc.code in MANUAL_RETRY_CODES,
             message_id=exc.message_id,
             message_status="FAILED",
         )

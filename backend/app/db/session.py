@@ -4,7 +4,7 @@ from typing import Iterator, Optional
 
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import ArgumentError, NoSuchModuleError
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import Session, sessionmaker
 
 
@@ -36,14 +36,16 @@ class DatabaseManager:
                     url = make_url(self._database_url)
                 except (ArgumentError, ValueError):
                     raise DatabaseUnavailableError("Invalid database URL.") from None
+                if url.drivername != "postgresql+psycopg":
+                    raise DatabaseUnavailableError("Unsupported database driver.")
                 try:
                     engine = create_engine(
                         url,
                         hide_parameters=True,
                         pool_pre_ping=True,
                     )
-                except NoSuchModuleError:
-                    raise DatabaseUnavailableError("Unsupported database dialect.") from None
+                except (ArgumentError, ImportError, ValueError):
+                    raise DatabaseUnavailableError("Invalid database engine configuration.") from None
                 self._session_factory = sessionmaker(
                     bind=engine,
                     autoflush=False,

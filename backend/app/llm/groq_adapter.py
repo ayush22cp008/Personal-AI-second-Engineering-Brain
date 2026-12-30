@@ -1,4 +1,5 @@
 import email.utils
+import logging
 import random
 import time
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ MAX_ADAPTER_RETRIES = 2
 DEFAULT_RETRY_AFTER_CAP_SECONDS = 30.0
 MAX_TOTAL_DURATION_CEILING_SECONDS = 120.0
 BASE_BACKOFF_SECONDS = 0.5
+logger = logging.getLogger(__name__)
 
 
 def _parse_retry_after_seconds(exc: Exception) -> Optional[float]:
@@ -84,11 +86,15 @@ class GroqModelClient:
                 status_code=500,
             )
         # Disable SDK automatic retries so retry policy is strictly adapter-owned.
-        return groq.Groq(
-            api_key=self._api_key,
-            timeout=timeout_seconds,
-            max_retries=0,
-        )
+        try:
+            return groq.Groq(api_key=self._api_key, timeout=timeout_seconds, max_retries=0)
+        except Exception as exc:
+            logger.warning("Model client initialization failed: %s", type(exc).__name__)
+            raise ModelError(
+                ModelErrorCode.CONFIGURATION_ERROR,
+                "Model client initialization failed.",
+                status_code=500,
+            ) from None
 
     def _extract_response(self, raw_response: Any, fallback_model: str) -> ModelResponse:
         choices = getattr(raw_response, "choices", None) or []
@@ -279,12 +285,13 @@ class GroqModelClient:
                 ) from exc
 
             except Exception as exc:
+                logger.warning("Unexpected model provider failure: %s", type(exc).__name__)
                 raise ModelError(
                     ModelErrorCode.PROVIDER_ERROR,
                     "Unexpected error while communicating with model provider.",
                     retryable=False,
                     status_code=502,
-                ) from exc
+                ) from None
 
         raise ModelError(
             ModelErrorCode.TRANSIENT_FAILURE,
