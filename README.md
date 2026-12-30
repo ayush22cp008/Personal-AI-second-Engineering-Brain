@@ -42,11 +42,11 @@ Open `http://127.0.0.1:3000`. Run `npm run build` for a local production build. 
 
 Use the PostgreSQL 19 instance on `localhost:5433`. For the isolated test environment, have the local database administrator provision `personal_ai_brain_test` owned by the `personal_ai_app` role. Use the administrator's approved password setup and grant only the access needed for the isolated database. Do not use a shared database or existing data as test fixtures.
 
-Set `TEST_DATABASE_URL` explicitly in the local `backend/.env` or test process. The test guard requires `postgresql+psycopg`, host `localhost` or `127.0.0.1`, port `5433`, database `personal_ai_brain_test`, role `personal_ai_app`, and no URL query parameters. It verifies the actual connection identity, PostgreSQL major version 19, the expected public tables, columns, constraints, indexes, Alembic revision `0001_initial`, and empty conversation and message tables. The suite cleans up its own fixture rows. The integration fixture uses `TEST_DATABASE_URL` exclusively.
+Set `TEST_DATABASE_URL` explicitly in the local `backend/.env` or test process. The test guard requires `postgresql+psycopg`, host `localhost` or `127.0.0.1`, port `5433`, database `personal_ai_brain_test`, role `personal_ai_app`, and no URL query parameters. It verifies the actual connection identity, PostgreSQL major version 19, the expected public tables, columns, constraints, indexes, Alembic revision `0002_align_check_names`, including the ten PostgreSQL 19 NOT NULL constraints, and empty conversation and message tables. The suite cleans up its own fixture rows. The integration fixture uses `TEST_DATABASE_URL` exclusively.
 
 ### Initial migration of a new, approved isolated database
 
-The application starts without running migrations. An existing, verified test database at `0001_initial` needs no migration for this stage. Run the command below only after explicitly confirming approval to migrate a newly provisioned, empty isolated test DB. It validates the exact URL and actual connection identity, and refuses an existing public table or an Alembic configuration override. The main development database is outside these instructions.
+The application starts without running migrations. An existing test database at `0001_initial` requires a separately approved F4 rename-only migration before integration verification. Do not use the fresh-database command for that existing database. Run the command below only after explicitly confirming approval to migrate a newly provisioned, empty isolated test DB. It validates the exact URL and actual connection identity, and refuses an existing public table or an Alembic configuration override. The main development database is outside these instructions.
 
 From `backend`:
 
@@ -91,12 +91,12 @@ try:
 except Exception:
     raise SystemExit("Isolated migration target verification failed.") from None
 
-os.environ["DATABASE_URL"] = raw
-command.upgrade(config, "head")
+config.set_main_option("sqlalchemy.url", raw.replace("%", "%%"))
+command.upgrade(config, "0002_align_check_names")
 '@ | .\.venv\Scripts\python.exe -
 ```
 
-From `backend`, verify the existing schema and exercise it using the guarded backend suite:
+Only after separate approval for database-backed regression, from `backend`, verify the aligned schema and exercise it using the guarded backend suite:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q -ra --tb=short --no-showlocals

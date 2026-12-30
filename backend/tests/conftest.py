@@ -4,10 +4,11 @@ from uuid import UUID
 
 import pytest
 from dotenv import dotenv_values
-from sqlalchemy import create_engine, delete, inspect, text
+from sqlalchemy import create_engine, delete
 from sqlalchemy.engine import make_url
 
 from app.db.models import Conversation, Message
+from tests.schema_guard import verify_isolated_schema
 
 
 @pytest.fixture
@@ -37,57 +38,7 @@ def isolated_database():
         engine = create_engine(url, hide_parameters=True)
         with engine.connect() as connection:
             connection.exec_driver_sql("SET TRANSACTION READ ONLY")
-            identity = connection.execute(text(
-                "SELECT current_database(), current_user, inet_server_port(), "
-                "current_setting('server_version_num')::int"
-            )).one()
-            tables = inspect(connection).get_table_names(schema="public")
-            revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
-            columns = {
-                name: {column["name"] for column in inspect(connection).get_columns(name, schema="public")}
-                for name in ("conversations", "messages")
-            }
-            constraints = {
-                item["name"]
-                for name in ("conversations", "messages")
-                for item in (
-                    inspect(connection).get_check_constraints(name, schema="public")
-                    + inspect(connection).get_foreign_keys(name, schema="public")
-                )
-            }
-            indexes = {
-                item["name"]
-                for name in ("conversations", "messages")
-                for item in inspect(connection).get_indexes(name, schema="public")
-            }
-            counts = connection.execute(text(
-                "SELECT (SELECT count(*) FROM conversations), (SELECT count(*) FROM messages)"
-            )).one()
-            verified = (
-                tuple(identity[:3]) == ("personal_ai_brain_test", "personal_ai_app", 5433)
-                and 190000 <= identity[3] < 200000
-                and set(tables) == {"alembic_version", "conversations", "messages"}
-                and revision == ["0001_initial"]
-                and columns["conversations"] == {"id", "created_at", "updated_at"}
-                and columns["messages"] == {
-                    "id", "conversation_id", "role", "content", "status",
-                    "in_reply_to_message_id", "generation_attempt_id",
-                    "processing_started_at", "created_at",
-                }
-                and constraints == {
-                    # Revision 0001_initial applies the metadata convention to its named checks.
-                    "ck_messages_ck_messages_role", "ck_messages_ck_messages_status",
-                    "ck_messages_ck_messages_assistant_status",
-                    "ck_messages_ck_messages_reply_association",
-                    "fk_messages_conversation_id_conversations",
-                    "fk_messages_in_reply_to_message_id_messages",
-                }
-                and indexes == {
-                    "ix_conversations_updated_at", "uq_messages_assistant_in_reply_to",
-                    "ix_messages_conversation_created_at_id", "ix_messages_status_processing_started_at",
-                }
-                and tuple(counts) == (0, 0)
-            )
+            verified = verify_isolated_schema(connection)
     except Exception:
         verified = False
     if not verified:
