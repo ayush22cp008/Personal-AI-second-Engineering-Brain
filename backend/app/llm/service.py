@@ -1,7 +1,12 @@
+import logging
+from collections.abc import Callable
+
 from app.config import Settings
 from app.llm.client import ModelClient
 from app.llm.prompts import build_single_turn_messages
 from app.llm.types import ModelError, ModelErrorCode, ModelRequest, ModelResponse
+
+logger = logging.getLogger(__name__)
 
 
 class ModelService:
@@ -31,3 +36,33 @@ class ModelService:
             reasoning_effort=self._settings.model_reasoning_effort,  # type: ignore[arg-type]
         )
         return self._client.generate(request)
+
+
+def generate_single_turn(
+    service_factory: Callable[[], ModelService], user_message: str
+) -> ModelResponse:
+    """Normalize unexpected failures inside the shared model invocation boundary."""
+    try:
+        service = service_factory()
+    except ModelError:
+        raise
+    except Exception as exc:
+        logger.warning("Model service initialization failed: %s", type(exc).__name__)
+        raise ModelError(
+            ModelErrorCode.CONFIGURATION_ERROR, "Model service initialization failed.", status_code=500
+        ) from None
+
+    try:
+        result = service.generate_single_turn(user_message)
+        if "\x00" in result.content:
+            raise ModelError(
+                ModelErrorCode.PROVIDER_ERROR, "Model provider returned invalid content.", status_code=502
+            )
+        return result
+    except ModelError:
+        raise
+    except Exception as exc:
+        logger.warning("Unexpected model invocation failure: %s", type(exc).__name__)
+        raise ModelError(
+            ModelErrorCode.PROVIDER_ERROR, "Model generation failed.", status_code=502
+        ) from None

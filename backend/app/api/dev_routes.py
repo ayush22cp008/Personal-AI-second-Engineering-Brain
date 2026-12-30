@@ -3,8 +3,9 @@ from typing import Callable, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.llm.service import ModelService
+from app.llm.service import ModelService, generate_single_turn
 from app.llm.types import ModelError
+from app.schemas.conversations import ApiError
 
 
 class DevModelCheckRequest(BaseModel):
@@ -28,11 +29,12 @@ def create_dev_router(service_factory: Callable[[], ModelService]) -> APIRouter:
     """Create the stateless, local-development-only model integration route."""
     router = APIRouter(prefix="/api/v1/dev", tags=["dev"])
 
-    @router.post("/model-check", response_model=DevModelCheckResponse)
+    @router.post(
+        "/model-check", response_model=DevModelCheckResponse, responses={422: {"model": ApiError}}
+    )
     def model_check(payload: DevModelCheckRequest) -> DevModelCheckResponse:
-        service = service_factory()
         try:
-            result = service.generate_single_turn(payload.message)
+            result = generate_single_turn(service_factory, payload.message)
         except ModelError as exc:
             http_status = exc.status_code if exc.status_code and 400 <= exc.status_code < 600 else 502
             raise HTTPException(
@@ -42,7 +44,7 @@ def create_dev_router(service_factory: Callable[[], ModelService]) -> APIRouter:
                     "message": exc.message,
                     "retryable": exc.retryable,
                 },
-            ) from exc
+            ) from None
 
         usage = None
         if result.usage is not None:

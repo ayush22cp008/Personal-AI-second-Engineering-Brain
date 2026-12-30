@@ -10,6 +10,8 @@ from app.schemas.conversations import (
 )
 from app.services.conversations import ConversationService
 
+MAX_POSTGRES_OFFSET = 2**63 - 1
+
 
 def create_conversation_router(service: ConversationService) -> APIRouter:
     router = APIRouter(prefix="/api/v1/conversations", tags=["conversations"])
@@ -20,7 +22,7 @@ def create_conversation_router(service: ConversationService) -> APIRouter:
 
     @router.get("", response_model=ConversationList)
     def list_conversations(
-        limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0)
+        limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0, le=MAX_POSTGRES_OFFSET)
     ) -> ConversationList:
         return service.list(limit, offset)
 

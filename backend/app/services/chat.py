@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Message
 from app.db.session import DatabaseManager, DatabaseUnavailableError
-from app.llm.service import ModelService
+from app.llm.service import ModelService, generate_single_turn
 from app.llm.types import ModelError, ModelErrorCode
 from app.repositories.chat import ChatRepository
 from app.repositories.conversations import ConversationRepository
@@ -89,7 +89,7 @@ class ChatService:
 
     def _generate(self, message_id: UUID, attempt_id: UUID, content: str) -> ChatResponse:
         try:
-            result = self.model_service_factory().generate_single_turn(content)
+            result = generate_single_turn(self.model_service_factory, content)
         except ModelError as exc:
             with self._transaction(message_id) as session:
                 self._finish(session, message_id, attempt_id, "FAILED")

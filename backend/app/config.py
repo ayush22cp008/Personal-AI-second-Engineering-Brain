@@ -67,8 +67,8 @@ def _parse_float(name: str, default: float) -> float:
         return default
     try:
         return float(raw.strip())
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a valid number.") from exc
+    except ValueError:
+        raise ValueError(f"{name} must be a valid number.") from None
 
 
 def _parse_int(name: str, default: int) -> int:
@@ -77,8 +77,8 @@ def _parse_int(name: str, default: int) -> int:
         return default
     try:
         return int(raw.strip())
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a valid integer.") from exc
+    except ValueError:
+        raise ValueError(f"{name} must be a valid integer.") from None
 
 
 def load_settings() -> Settings:

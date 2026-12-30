@@ -68,7 +68,8 @@ def register_conversation_errors(app: FastAPI) -> None:
     async def validation_error(request: Request, exc: RequestValidationError):
         path = request.url.path
         is_retry = path.startswith("/api/v1/messages/") and path.endswith("/retry")
-        if is_retry or path in {"/api/v1/chat", "/api/v1/conversations"} or path.startswith("/api/v1/conversations/"):
+        sanitized_paths = {"/api/v1/chat", "/api/v1/conversations", "/api/v1/dev/model-check"}
+        if is_retry or path in sanitized_paths or path.startswith("/api/v1/conversations/"):
             return error_response("INVALID_REQUEST", "Invalid request.", 422)
 
         return await request_validation_exception_handler(request, exc)
