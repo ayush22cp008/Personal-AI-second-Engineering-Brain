@@ -109,11 +109,13 @@ def test_metadata_contains_approved_tables_constraints_and_indexes() -> None:
         "ck_messages_status",
         "ck_messages_assistant_status",
         "ck_messages_reply_association",
-    }.issubset(check_names)
+    } == check_names
 
 
-def test_alembic_config_discovers_initial_migration() -> None:
+def test_alembic_config_discovers_alignment_revision() -> None:
     alembic_ini = Path(__file__).resolve().parent.parent / "alembic.ini"
     cfg = Config(str(alembic_ini))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_current_head() == "0001_initial"
+    assert script.get_current_head() == "0002_align_check_names"
+    assert script.get_revision("0002_align_check_names").down_revision == "0001_initial"
+    assert script.get_revision("0001_initial").down_revision is None
