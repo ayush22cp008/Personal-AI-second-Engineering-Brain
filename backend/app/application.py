@@ -10,6 +10,7 @@ from app.api.chat_routes import create_chat_router
 from app.api.conversation_errors import register_conversation_errors
 from app.api.conversation_routes import create_conversation_router
 from app.api.dev_routes import create_dev_router
+from app.api.hosted_access import HostedAccessMiddleware
 from app.api.local_browser import LocalHostMiddleware, UnsafeBrowserRequestMiddleware
 from app.config import Settings, load_settings
 from app.db.session import DatabaseManager
@@ -63,17 +64,28 @@ def create_app(
             finally:
                 database.dispose()
 
-    fastapi_app = FastAPI(title=resolved_settings.app_name, version="0.2.0", lifespan=lifespan)
-    fastapi_app.add_middleware(
-        UnsafeBrowserRequestMiddleware, frontend_origin=resolved_settings.frontend_origin
+    fastapi_app = FastAPI(
+        title=resolved_settings.app_name, version="0.2.0", lifespan=lifespan,
+        **({"openapi_url": None, "docs_url": None, "redoc_url": None} if resolved_settings.is_hosted else {}),
     )
-    fastapi_app.add_middleware(
-        CORSMiddleware,
-        allow_origins=[resolved_settings.frontend_origin],
-        allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type"],
-    )
-    fastapi_app.add_middleware(LocalHostMiddleware)
+    if resolved_settings.is_hosted:
+        fastapi_app.add_middleware(
+            HostedAccessMiddleware,
+            authority=resolved_settings.hosted_api_authority,
+            frontend_origin=resolved_settings.frontend_origin,
+            gateway_token=resolved_settings.hosted_gateway_token,
+        )
+    else:
+        fastapi_app.add_middleware(
+            UnsafeBrowserRequestMiddleware, frontend_origin=resolved_settings.frontend_origin
+        )
+        fastapi_app.add_middleware(
+            CORSMiddleware,
+            allow_origins=[resolved_settings.frontend_origin],
+            allow_methods=["GET", "POST"],
+            allow_headers=["Content-Type"],
+        )
+        fastapi_app.add_middleware(LocalHostMiddleware)
     fastapi_app.state.database = database
     fastapi_app.state.workers = workers
     register_conversation_errors(fastapi_app)

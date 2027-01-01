@@ -74,7 +74,7 @@ async function request<T>(
   validate: (value: unknown) => value is T,
   init: RequestInit,
 ): Promise<T> {
-  const response = await localFetch(resource, init);
+  const response = await apiFetch(resource, init);
   if (!response.ok) {
     if (response.status === 404) throw new Error("That conversation is unavailable.");
     if (response.status === 503) throw new Error("The local API is temporarily unavailable.");
@@ -91,22 +91,29 @@ async function request<T>(
   return data;
 }
 
-async function localFetch(resource: string, init: RequestInit) {
+function clientTarget() {
+  const mode = process.env.NEXT_PUBLIC_APP_MODE ?? "local";
   const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL ?? localApi;
-  if (apiBase !== localApi) {
-    throw new Error("Check the local API address in frontend configuration.");
+  if (mode === "local" && apiBase === localApi) return { base: localApi, credentials: "omit" } as const;
+  if (mode === "hosted" && process.env.NEXT_PUBLIC_API_BASE_URL === undefined) {
+    return { base: "", credentials: "same-origin" } as const;
   }
+  throw new Error("Check the frontend API configuration.");
+}
 
+async function apiFetch(resource: string, init: RequestInit) {
+  const target = clientTarget();
   try {
-    return await fetch(apiBase + resource, {
+    return await fetch(target.base + resource, {
       ...init,
-      credentials: "omit",
+      credentials: target.credentials,
       redirect: "error",
       cache: "no-store",
     });
   } catch (error) {
     if (init.signal?.aborted) throw error;
-    throw new Error("Could not reach the local API. Check that it is running.");
+    throw new Error(target.base ? "Could not reach the local API. Check that it is running."
+      : "Could not reach the chat API.");
   }
 
 }
@@ -191,12 +198,14 @@ async function mutate(
       : "Send outcome is unconfirmed. Recheck history before resending with the same key.",
   };
   if (!id(conversationId) || (retryId ? !id(retryId) : !id(key))) return unknown;
-  if ((process.env.NEXT_PUBLIC_API_BASE_URL ?? localApi) !== localApi) {
-    return { kind: "refused", notice: "Check the local API address in frontend configuration." };
+  try {
+    clientTarget();
+  } catch {
+    return { kind: "refused", notice: "Check the frontend API configuration." };
   }
   try {
     return await withDeadline(async (signal): Promise<MutationResult> => {
-      const response = await localFetch(retryId ? `/api/v1/messages/${retryId}/retry` : "/api/v1/chat", {
+      const response = await apiFetch(retryId ? `/api/v1/messages/${retryId}/retry` : "/api/v1/chat", {
         method: "POST",
         headers: jsonHeaders,
         body: submission ? JSON.stringify(submission) : undefined,

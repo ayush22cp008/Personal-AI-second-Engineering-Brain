@@ -9,13 +9,32 @@ M4-S1D/S2/S3 was accepted after isolated PostgreSQL verification at `0003_genera
 - Use Node.js 20+ and Python 3.11+ with the existing backend virtual environment. Use isolated PostgreSQL 19 on loopback port 5433 for separately authorized database verification.
 - The local services have no authentication or user isolation. Bind both to loopback. The API requires the exact HTTP Host `127.0.0.1:8000`; the exact allowed frontend origin defaults to `http://127.0.0.1:3000`. Set `FRONTEND_ORIGIN` explicitly to change the one allowed loopback origin. CORS allows GET/POST with JSON and no credentials. Unsafe browser requests require an approved origin and JSON; native origin-less callers remain supported. API-hosted documentation may make same-origin JSON requests.
 - Runtime configuration examples are in `backend/.env.example` and `frontend/.env.example`. For future authorized runtime use, `DATABASE_URL` uses the synchronous `postgresql+psycopg` driver and percent-encoded credentials. `GROQ_API_KEY` is backend-only; the currently approved/default model is `openai/gpt-oss-120b`. Runtime model and database credentials must not be committed or printed.
-- Development mode enables the stateless `/api/v1/dev/model-check` endpoint; production mode disables it. Neither mode provides access controls. Avoid verbose SDK/HTTP body logging, including `GROQ_LOG=debug`. Keep private messages, connection URLs and credentials out of Git and screenshots.
+- In local mode, `APP_ENV=development` enables the stateless `/api/v1/dev/model-check` endpoint. Avoid verbose SDK/HTTP body logging, including `GROQ_LOG=debug`. Keep private messages, connection URLs and credentials out of Git and screenshots.
 
 ### S4 local commands
 
 Run frontend checks from `frontend` with `npm ci`, `npm test`, `npm run build`, and `npm run typecheck`. The component checks use mocked Fetch responses.
 
+From `backend/`, install backend runtime dependencies into the local virtual environment with `python -m pip install -r requirements.txt`. In a separate test environment, use `python -m pip install -r requirements-test.txt` to install the runtime dependencies and pytest. Run the database-backed regression only under the isolated PostgreSQL procedure below.
+
 For an authorized local browser session, start the frontend from `frontend` with `npm run dev` and open `http://127.0.0.1:3000`. Start the backend separately from `backend` with `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` in the backend virtual environment. The browser uses `NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000`. Use only the approved test configuration for that session.
+
+## Protected hosting
+
+Keep local mode on loopback. Enable hosted mode explicitly on each service with the following environment variables.
+
+| Service | Settings |
+|---|---|
+| Next.js on Vercel, project root `frontend/` | `NEXT_PUBLIC_APP_MODE=hosted`, `FRONTEND_ORIGIN` (exact canonical HTTPS browser origin), `HOSTED_API_ORIGIN` (exact HTTPS API origin), `HOSTED_GATEWAY_TOKEN` (server-only). Omit `NEXT_PUBLIC_API_BASE_URL`. |
+| FastAPI on Render, root `backend/` | `APP_MODE=hosted`, the same `FRONTEND_ORIGIN`, `HOSTED_API_AUTHORITY` (the DNS hostname from `HOSTED_API_ORIGIN`), the same `HOSTED_GATEWAY_TOKEN`, `DATABASE_URL`, `GROQ_API_KEY` and the approved `GROQ_MODEL`. |
+
+Use a shared gateway token generated from at least 32 random bytes, encoded as unpadded base64url. Set it in the two services' secret settings. Keep the API origin, token, database URL and Groq key server-side. The browser calls relative `/api/v1` routes using its same-origin Vercel session. The gateway sends only the permitted path, pagination query, JSON write data, the configured write origin and its own authorization header to FastAPI. It gives upstream requests an eight-second budget and disables caching. After uncertain delivery, check history before any explicit same-key retransmission.
+
+Use Vercel Authentication with **All Deployments** protection for the private project. Check every assigned hostname, including generated deployment URLs and aliases, for an unauthenticated denial on both the page and its gateway routes. Use the configured canonical origin during authenticated verification. The gateway validates route, method and origin. The edge protection must enforce browser access before the request reaches Next.js. All approved viewers share the hosted conversation history. [Vercel Deployment Protection](https://vercel.com/docs/deployment-protection)
+
+Use `npm ci` and `npm run build` for the Vercel project. Use `pip install -r requirements.txt` as the Render build command and `uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --workers 1` as its start command. Run one always-on API instance with its lifespan workers. Verify that the platform health check reaches `GET /api/v1/health` with the approved API Host. That route returns only status. Hosted API docs and developer endpoints are disabled, and application routes require the gateway credential. Provisioning, database migration, deployment and hosted provider verification are separate checkpoints. [Render FastAPI hosting](https://render.com/docs/deploy-fastapi)
+
+The intended Render interpreter is CPython `3.11.18` on Linux x86_64, set with `PYTHON_VERSION=3.11.18` at protected staging. Local dependency verification uses CPython `3.11.7` on Windows AMD64. Render installs only `requirements.txt`. Verify the actual Linux interpreter, resolved distributions and native wheels, then run `pip check` and an advisory scan in that staged environment before acceptance. [Render Python version configuration](https://render.com/docs/python-version)
 
 ## Isolated PostgreSQL cutover (separate approval required)
 
