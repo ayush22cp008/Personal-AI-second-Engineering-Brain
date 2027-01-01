@@ -1,7 +1,7 @@
-from fastapi.testclient import TestClient
+from tests.local_client import LocalTestClient as TestClient
 
 from app.config import Settings
-from app.main import create_app
+from app.application import create_app
 
 
 def _settings(app_env: str = "production") -> Settings:

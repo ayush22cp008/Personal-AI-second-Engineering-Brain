@@ -53,3 +53,11 @@ class MessageRepository:
             .order_by(Message.created_at.asc(), Message.id.asc())
         )
         return list(self.session.scalars(statement))
+
+    def history_snapshot(self, conversation_id: UUID):
+        # One committed statement snapshot for conversation metadata, rows and DB time.
+        statement = (select(Conversation, Message, func.statement_timestamp())
+            .outerjoin(Message, Message.conversation_id == Conversation.id)
+            .where(Conversation.id == conversation_id)
+            .order_by(Message.created_at.asc(), Message.id.asc()))
+        return self.session.execute(statement).all()

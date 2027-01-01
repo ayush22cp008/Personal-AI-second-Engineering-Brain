@@ -3,69 +3,44 @@ from uuid import UUID
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
-from app.api.conversation_errors import error_response
-from app.llm.types import ModelErrorCode
-from app.schemas.chat import ChatResponse, SendChatRequest
-from app.schemas.conversations import ApiError
-from app.services.chat import ChatGenerationFailed, ChatService, MessageNotFoundError, MessageStateConflict
+from app.api.conversation_errors import chat_error_response, database_failure
+from app.db.session import CommitUnconfirmed, DatabaseUnavailableError
+from app.schemas.chat import AcceptedChat, ChatApiError, ChatResponse, SendChatRequest
+from app.services.chat import ChatFault, ChatService, DatabaseInvariantError
 
-MODEL_HTTP_STATUS = {
-    ModelErrorCode.RATE_LIMITED: 429,
-    ModelErrorCode.TIMEOUT: 504,
-    ModelErrorCode.TRANSIENT_FAILURE: 503,
-    ModelErrorCode.CONFIGURATION_ERROR: 500,
-}
-
-CHAT_ERRORS = {code: {"model": ApiError} for code in (404, 409, 422, 429, 500, 502, 503, 504)}
-MANUAL_RETRY_CODES = {ModelErrorCode.RATE_LIMITED, ModelErrorCode.TRANSIENT_FAILURE}
+CHAT_ERRORS = {code: {"model": ChatApiError} for code in (404, 409, 422, 429, 500, 503)}
 
 
-def chat_result(
-    operation: Callable[[], ChatResponse], conflict_message: str
-) -> ChatResponse | JSONResponse:
+def chat_result(operation: Callable[[], AcceptedChat | ChatResponse], *, retry: bool = False):
     try:
-        return operation()
-    except MessageNotFoundError:
-        return error_response("MESSAGE_NOT_FOUND", "Message not found.", 404)
-    except MessageStateConflict as exc:
-        return error_response(
-            "MESSAGE_STATE_CONFLICT",
-            conflict_message,
-            409,
-            message_id=exc.message_id,
-            message_status=exc.status,
-        )
-    except ChatGenerationFailed as exc:
-        return error_response(
-            exc.code.value,
-            "Model generation failed.",
-            MODEL_HTTP_STATUS.get(exc.code, 502),
-            exc.retryable or exc.code in MANUAL_RETRY_CODES,
-            message_id=exc.message_id,
-            message_status="FAILED",
-        )
+        result = operation()
+        if isinstance(result, ChatResponse):
+            return JSONResponse(status_code=200, content=result.model_dump(mode="json"))
+        return result
+    except ChatFault as exc:
+        return JSONResponse(status_code=exc.http_status, content=exc.error.model_dump(mode="json"))
+    except CommitUnconfirmed:
+        message = ("Retry outcome is unconfirmed. Reconcile authoritative history before another explicit Retry."
+                   if retry else "Request outcome is unconfirmed. Reconcile before retrying with the same key and payload.")
+        return chat_error_response("SUBMISSION_OUTCOME_UNKNOWN", message, 503, not retry)
+    except (SQLAlchemyError, DatabaseUnavailableError) as exc:
+        return database_failure(exc, chat=True)
+    except (DatabaseInvariantError, ValueError):
+        return chat_error_response("DATABASE_ERROR", "Database operation failed.", 500)
 
 
 def create_chat_router(service: ChatService) -> APIRouter:
     router = APIRouter(prefix="/api/v1", tags=["chat"])
 
-    @router.post(
-        "/chat",
-        response_model=ChatResponse,
-        responses=CHAT_ERRORS,
-    )
-    def send_chat(payload: SendChatRequest) -> ChatResponse | JSONResponse:
-        return chat_result(
-            lambda: service.send(payload.conversation_id, payload.message),
-            "The message changed state during generation.",
-        )
+    @router.post("/chat", status_code=202, response_model=AcceptedChat,
+                 responses={200: {"model": ChatResponse}, **CHAT_ERRORS})
+    def send_chat(payload: SendChatRequest):
+        return chat_result(lambda: service.send(payload.conversation_id, payload.message, payload.idempotency_key))
 
-    @router.post("/messages/{message_id}/retry", response_model=ChatResponse, responses=CHAT_ERRORS)
-    def retry_message(message_id: UUID) -> ChatResponse | JSONResponse:
-        return chat_result(
-            lambda: service.retry(message_id),
-            "The message cannot be retried in its current state.",
-        )
+    @router.post("/messages/{message_id}/retry", status_code=202, response_model=AcceptedChat, responses=CHAT_ERRORS)
+    def retry_message(message_id: UUID):
+        return chat_result(lambda: service.retry(message_id), retry=True)
 
     return router

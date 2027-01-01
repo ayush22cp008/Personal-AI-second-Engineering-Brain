@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Personal AI Engineering Brain",
-  description: "Milestone 1 foundation for Personal AI Engineering Brain",
+  description: "Browse your personal engineering conversations.",
 };
 
 export default function RootLayout({

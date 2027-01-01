@@ -2,7 +2,7 @@ from contextlib import contextmanager
 from threading import Lock
 from typing import Iterator, Optional
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import Session, sessionmaker
@@ -12,14 +12,19 @@ class DatabaseUnavailableError(RuntimeError):
     """Safe, credential-free error raised when the database is not configured or unavailable."""
 
 
+class CommitUnconfirmed(RuntimeError):
+    """A mutation reached COMMIT but its durable outcome was not confirmed."""
+
+
 class DatabaseManager:
     """Lazy synchronous SQLAlchemy engine and session lifecycle manager."""
 
-    def __init__(self, database_url: Optional[str]) -> None:
+    def __init__(self, database_url: Optional[str], *, worker: bool = False) -> None:
         self._database_url = (database_url or "").strip() or None
         self._engine: Optional[Engine] = None
         self._session_factory: Optional[sessionmaker[Session]] = None
         self._lock = Lock()
+        self._worker = worker
 
     @property
     def is_configured(self) -> bool:
@@ -43,6 +48,10 @@ class DatabaseManager:
                         url,
                         hide_parameters=True,
                         pool_pre_ping=True,
+                        pool_timeout=2,
+                        connect_args={"connect_timeout": 5},
+                        isolation_level="READ COMMITTED",
+                        **({"pool_size": 1, "max_overflow": 0} if self._worker else {}),
                     )
                 except (ArgumentError, ImportError, ValueError):
                     raise DatabaseUnavailableError("Invalid database engine configuration.") from None
@@ -74,3 +83,27 @@ class DatabaseManager:
             self._engine.dispose()
             self._engine = None
             self._session_factory = None
+
+    @contextmanager
+    def transaction(self, *, mutation: bool = False) -> Iterator[Session]:
+        """Short database unit of work; flush errors precede the commit boundary."""
+        with self.session() as session:
+            session.begin()
+            try:
+                session.execute(text("SET LOCAL lock_timeout = '1s'"))
+                session.execute(text("SET LOCAL statement_timeout = '3s'"))
+                yield session
+                session.flush()
+            except BaseException:
+                session.rollback()
+                raise
+            try:
+                session.commit()
+            except Exception as exc:
+                try:
+                    # A failed commit can leave the underlying connection in a transaction.
+                    session.invalidate()
+                finally:
+                    if mutation:
+                        raise CommitUnconfirmed() from None
+                    raise exc from None

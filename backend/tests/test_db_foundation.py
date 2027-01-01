@@ -4,13 +4,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from fastapi.testclient import TestClient
+from tests.local_client import LocalTestClient as TestClient
 
 from app.config import Settings, load_settings
 from app.db import models  # noqa: F401
 from app.db.base import Base
 from app.db.session import DatabaseManager, DatabaseUnavailableError
-from app.main import create_app
+from app.application import create_app
 
 
 def _settings(database_url: str | None = None) -> Settings:
@@ -81,7 +81,7 @@ def test_metadata_contains_approved_tables_constraints_and_indexes() -> None:
     assert set(tables.keys()) == {"conversations", "messages"}
 
     conv_cols = set(tables["conversations"].columns.keys())
-    assert conv_cols == {"id", "created_at", "updated_at"}
+    assert conv_cols == {"id", "created_at", "updated_at", "last_generation_sequence"}
 
     msg_table = tables["messages"]
     assert set(msg_table.columns.keys()) == {
@@ -94,12 +94,16 @@ def test_metadata_contains_approved_tables_constraints_and_indexes() -> None:
         "generation_attempt_id",
         "processing_started_at",
         "created_at",
+        "idempotency_key", "generation_sequence", "generation_admitted_at",
+        "failure_code", "failure_retryable",
     }
 
     index_names = {idx.name for idx in msg_table.indexes}
     assert "uq_messages_assistant_in_reply_to" in index_names
     assert "ix_messages_conversation_created_at_id" in index_names
     assert "ix_messages_status_processing_started_at" in index_names
+    assert {"uq_messages_generation_sequence", "uq_messages_conversation_processing",
+            "ix_messages_generation_head"} <= index_names
 
     check_names = {
         c.name for c in msg_table.constraints if c.name and c.name.startswith("ck_messages_")
@@ -109,13 +113,15 @@ def test_metadata_contains_approved_tables_constraints_and_indexes() -> None:
         "ck_messages_status",
         "ck_messages_assistant_status",
         "ck_messages_reply_association",
+        "ck_messages_generation_admission", "ck_messages_active_fields", "ck_messages_failure_metadata",
     } == check_names
 
 
-def test_alembic_config_discovers_alignment_revision() -> None:
+def test_alembic_config_discovers_generation_revision() -> None:
     alembic_ini = Path(__file__).resolve().parent.parent / "alembic.ini"
     cfg = Config(str(alembic_ini))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_current_head() == "0002_align_check_names"
+    assert script.get_current_head() == "0003_generation_queue"
+    assert script.get_revision("0003_generation_queue").down_revision == "0002_align_check_names"
     assert script.get_revision("0002_align_check_names").down_revision == "0001_initial"
     assert script.get_revision("0001_initial").down_revision is None

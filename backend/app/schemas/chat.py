@@ -2,13 +2,15 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
 
-from app.schemas.conversations import StoredModel
+from app.schemas.conversations import ApiError, FailureInfo, StoredModel, WorkState
 
 
 class SendChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     conversation_id: UUID
+    idempotency_key: UUID
     message: Annotated[
         str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=4000)
     ]
@@ -41,3 +43,19 @@ class CompletedAssistantMessage(StoredModel):
 class ChatResponse(BaseModel):
     user_message: CompletedUserMessage
     assistant_message: CompletedAssistantMessage
+
+
+class AcceptedChat(StoredModel):
+    conversation_id: UUID
+    message_id: UUID
+    idempotency_key: UUID | None
+    status: Literal["PENDING", "PROCESSING"]
+    work_state: WorkState
+    retry_eligible: bool
+    created_at: datetime
+
+
+class ChatApiError(ApiError):
+    status: Literal["PENDING", "PROCESSING", "COMPLETED", "FAILED"] | None = None
+    retry_eligible: bool | None = None
+    failure: FailureInfo | None = None

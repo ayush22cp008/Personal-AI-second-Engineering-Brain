@@ -3,13 +3,19 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi.testclient import TestClient
+from tests.local_client import LocalTestClient as TestClient
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.db.models import Conversation, Message
-from app.main import create_app
+from app.application import create_app as create_application
+from app.llm.service import ModelService
+from tests.test_chat import FakeModelClient, StepWorkers
+
+
+def create_app(settings):
+    return create_application(settings, ModelService(FakeModelClient(), settings), test_workers=StepWorkers())
 
 
 def settings(url: str | None = None) -> Settings:
@@ -149,7 +155,11 @@ def test_postgres_conversations_and_app_recreation(isolated_database) -> None:
         history = client.get(f"/api/v1/conversations/{owned_ids[0]}").json()["messages"]
         assert [UUID(item["id"]) for item in history] == sorted([user_id, assistant_id])
         messages = {item["role"]: item for item in history}
-        assert set(messages["user"]) == {"id", "role", "content", "status", "created_at", "in_reply_to_message_id"}
+        assert set(messages["user"]) == {"id", "role", "content", "status", "created_at", "in_reply_to_message_id",
+                                          "idempotency_key", "work_state", "retry_eligible", "failure"}
+        for message in messages.values():
+            assert message["idempotency_key"] is None and message["work_state"] is None
+            assert message["failure"] is None and message["retry_eligible"] is False
         assert messages["user"]["content"] == "test user"
         assert messages["assistant"]["in_reply_to_message_id"] == str(user_id)
         assert messages["assistant"]["status"] == "COMPLETED"

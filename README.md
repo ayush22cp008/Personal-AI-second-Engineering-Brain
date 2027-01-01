@@ -1,124 +1,70 @@
 # Personal AI Engineering Brain
 
-The frontend is a minimal Next.js and TypeScript landing page. The FastAPI backend provides health checks, a Groq-backed model integration, and PostgreSQL-backed conversations, chat history, and message retry. The two applications start independently.
+The Next.js frontend provides a conversation sidebar and create, list, open, and history flows. The FastAPI backend provides persistent conversations, an asynchronous generation queue, health, and a development-only model check.
 
-## Local setup
+M4-S1D/S2/S3 was accepted after isolated PostgreSQL verification at `0003_generation_queue`. The S4 browser foundation uses mocked responses for its frontend tests. Persistent browser testing and main-database readiness require separate approval.
 
-Use Node.js 20+ and Python 3.11+. The backend uses PostgreSQL 19 for persistence and integration tests. Keep both applications on loopback. The backend has no authentication or user isolation and must not be exposed to other machines or the public internet.
+## Local setup boundaries
 
-### Backend
+- Use Node.js 20+ and Python 3.11+ with the existing backend virtual environment. Use isolated PostgreSQL 19 on loopback port 5433 for separately authorized database verification.
+- The local services have no authentication or user isolation. Bind both to loopback. The API requires the exact HTTP Host `127.0.0.1:8000`; the exact allowed frontend origin defaults to `http://127.0.0.1:3000`. Set `FRONTEND_ORIGIN` explicitly to change the one allowed loopback origin. CORS allows GET/POST with JSON and no credentials. Unsafe browser requests require an approved origin and JSON; native origin-less callers remain supported. API-hosted documentation may make same-origin JSON requests.
+- Runtime configuration examples are in `backend/.env.example` and `frontend/.env.example`. For future authorized runtime use, `DATABASE_URL` uses the synchronous `postgresql+psycopg` driver and percent-encoded credentials. `GROQ_API_KEY` is backend-only; the currently approved/default model is `openai/gpt-oss-120b`. Runtime model and database credentials must not be committed or printed.
+- Development mode enables the stateless `/api/v1/dev/model-check` endpoint; production mode disables it. Neither mode provides access controls. Avoid verbose SDK/HTTP body logging, including `GROQ_LOG=debug`. Keep private messages, connection URLs and credentials out of Git and screenshots.
 
-From the repository root in PowerShell:
+### S4 local commands
 
-```powershell
-Set-Location backend
-if (-not (Test-Path -LiteralPath .venv\Scripts\python.exe)) { python -m venv .venv }
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
-$env:APP_ENV = 'production'
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
+Run frontend checks from `frontend` with `npm ci`, `npm test`, `npm run build`, and `npm run typecheck`. The component checks use mocked Fetch responses.
 
-Health is available at `http://127.0.0.1:8000/api/v1/health` without a database or model key. Interactive API documentation is at `http://127.0.0.1:8000/docs`. In this local setup, production mode disables the temporary model check endpoint. To enable that endpoint for local development, set `APP_ENV=development` before starting the backend. This setting does not provide access controls.
+For an authorized local browser session, start the frontend from `frontend` with `npm run dev` and open `http://127.0.0.1:3000`. Start the backend separately from `backend` with `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` in the backend virtual environment. The browser uses `NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000`. Use only the approved test configuration for that session.
 
-Set `DATABASE_URL` in the ignored `backend/.env` or in the backend process environment if you intend to run persistence endpoints. Use the synchronous `postgresql+psycopg` driver and percent-encode URL credentials. Configure `GROQ_API_KEY` locally for authorized live generation. The current approved model and default `GROQ_MODEL` is `openai/gpt-oss-120b`. The backend takes one operator-selected nonempty model ID for all requests.
+## Isolated PostgreSQL cutover (separate approval required)
 
-Keep credentials, database URLs, and private messages out of Git, logs, and screenshots. Use only identifiers in URLs, since access logs can record paths and queries. Avoid `GROQ_LOG=debug` and verbose HTTP body logging, which can log prompts or replies.
+The migration chain is `0001_initial -> 0002_align_check_names -> 0003_generation_queue`. 0003 adds generation identity, admission/ordering and failure metadata without a separate job table. It must be applied only as part of a coherent cutover; the old synchronous writer is not compatible. No generic head upgrade, downgrade, mixed writer, production launch or main database test is permitted here.
 
-### Frontend
-
-From the repository root in a separate PowerShell terminal:
-
-```powershell
-Set-Location frontend
-npm install
-if (-not (Test-Path -LiteralPath .env.local)) { Copy-Item -LiteralPath .env.example -Destination .env.local }
-npm run dev -- --hostname 127.0.0.1
-```
-
-Open `http://127.0.0.1:3000`. Run `npm run build` for a local production build. The frontend does not yet provide a chat UI.
-
-## PostgreSQL and integration tests
-
-Use the PostgreSQL 19 instance on `localhost:5433`. For the isolated test environment, have the local database administrator provision `personal_ai_brain_test` owned by the `personal_ai_app` role. Use the administrator's approved password setup and grant only the access needed for the isolated database. Do not use a shared database or existing data as test fixtures.
-
-Set `TEST_DATABASE_URL` explicitly in the local `backend/.env` or test process. The test guard requires `postgresql+psycopg`, host `localhost` or `127.0.0.1`, port `5433`, database `personal_ai_brain_test`, role `personal_ai_app`, and no URL query parameters. It verifies the actual connection identity, PostgreSQL major version 19, the expected public tables, columns, constraints, indexes, Alembic revision `0002_align_check_names`, including the ten PostgreSQL 19 NOT NULL constraints, and empty conversation and message tables. The suite cleans up its own fixture rows. The integration fixture uses `TEST_DATABASE_URL` exclusively.
-
-### Initial migration of a new, approved isolated database
-
-The application starts without running migrations. An existing test database at `0001_initial` requires a separately approved F4 rename-only migration before integration verification. Do not use the fresh-database command for that existing database. Run the command below only after explicitly confirming approval to migrate a newly provisioned, empty isolated test DB. It validates the exact URL and actual connection identity, and refuses an existing public table or an Alembic configuration override. The main development database is outside these instructions.
-
-From `backend`:
-
-```powershell
-@'
-import os
-from alembic import command
-from alembic.config import Config
-from dotenv import dotenv_values
-from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.engine import make_url
-
-raw = os.environ.get("TEST_DATABASE_URL") or dotenv_values(".env").get("TEST_DATABASE_URL")
-try:
-    url = make_url(raw or "")
-    if (
-        (url.drivername, url.port, url.database, url.username)
-        != ("postgresql+psycopg", 5433, "personal_ai_brain_test", "personal_ai_app")
-        or url.host not in {"localhost", "127.0.0.1"}
-        or url.query
-    ):
-        raise ValueError("Unexpected test URL target.")
-    config = Config("alembic.ini")
-    if config.get_main_option("sqlalchemy.url"):
-        raise ValueError("Unexpected Alembic URL override.")
-    engine = create_engine(url, hide_parameters=True)
-    try:
-        with engine.connect() as conn:
-            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
-            database, role, port, version = conn.execute(text(
-                "SELECT current_database(), current_user, inet_server_port(), "
-                "current_setting('server_version_num')::int"
-            )).one()
-            if (
-                (database, role, port) != ("personal_ai_brain_test", "personal_ai_app", 5433)
-                or not 190000 <= version < 200000
-                or inspect(conn).get_table_names(schema="public")
-            ):
-                raise ValueError("Unexpected test database identity or existing tables.")
-    finally:
-        engine.dispose()
-except Exception:
-    raise SystemExit("Isolated migration target verification failed.") from None
-
-config.set_main_option("sqlalchemy.url", raw.replace("%", "%%"))
-command.upgrade(config, "0002_align_check_names")
-'@ | .\.venv\Scripts\python.exe -
-```
-
-Only after separate approval for database-backed regression, from `backend`, verify the aligned schema and exercise it using the guarded backend suite:
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest -q -ra --tb=short --no-showlocals
-.\.venv\Scripts\python.exe -m pip check
-```
-
-A missing `TEST_DATABASE_URL` skips PostgreSQL tests. Verify zero skips when collecting integration evidence. The automated model tests use fakes.
+The test fixture requires an explicit process environment `TEST_DATABASE_URL` (no .env or runtime URL fallback). It accepts only `postgresql+psycopg`, localhost or 127.0.0.1:5433, `personal_ai_brain_test`, role `personal_ai_app`, no URL query parameters. A read-only strict guard verifies PG19, exact 0003 catalog and zero rows before any fixture mutation; it cleans up only test-owned conversations/messages, checks registered worker termination and verifies schema/zero rows again. Missing URL or guard mismatch fails rather than skipping. All integration model calls use explicit fakes. Run database-backed tests only under the separately authorized isolated verification procedure. The accepted migration evidence covers the fresh chain, legacy preservation, and rejection of unresolved legacy rows on disposable PG19 targets.
 
 ## API summary
 
 | Method and path | Behavior |
 |---|---|
-| `GET /api/v1/health` | Health without a database or model call. |
-| `POST /api/v1/conversations` | Create an empty conversation using a JSON body of `{}`. |
-| `GET /api/v1/conversations` | Metadata and message counts only. `limit` is 1–100 (default 20). `offset` is 0–9,223,372,036,854,775,807 (default 0), the PostgreSQL signed 64-bit range for nonnegative offsets. |
-| `GET /api/v1/conversations/{conversation_id}` | Retrieve conversation metadata and persisted history. |
-| `POST /api/v1/chat` | Send JSON with `conversation_id` and `message`. The text is trimmed and must be 1–4,000 characters, with no NUL character. The user message is saved before generation. |
-| `POST /api/v1/messages/{message_id}/retry` | Retry the same user message using its stored text. No request body is needed. A failed message is eligible immediately, pending after 30 seconds, and processing after 150 seconds. Ineligible states return 409. |
-| `POST /api/v1/dev/model-check` | Development-only stateless model check with a `message` body. |
+| `GET /api/v1/health` | Health independent of DB/model availability. |
+| `POST /api/v1/conversations` | Create empty conversation with body `{}`. |
+| `GET /api/v1/conversations` | Metadata and message counts only; limit 1–100 (default 20), offset 0–9,223,372,036,854,775,807 (default 0). |
+| `GET /api/v1/conversations/{conversation_id}` | Persisted history in created_at/id order; authoritative snapshot for reconciliation. |
+| `POST /api/v1/chat` | Required UUID conversation_id and idempotency_key plus strict trimmed text message, 1–4000 characters, no NUL or extra fields. New/ongoing compatible submission: 202; completed compatible replay: 200. |
+| `POST /api/v1/messages/{message_id}/retry` | Explicit Retry of stored user text, no required body. 202 for scheduled work; state conflicts 409. |
+| `POST /api/v1/dev/model-check` | Development-only stateless model check, message body. |
 
-Persistent route errors and dev model-check validation errors (422) have `error_code`, `message`, `retryable`, `message_id`, and `status`. Validation errors use `INVALID_REQUEST`, with `retryable=false` and nullable fields set to null. The dev route keeps its existing model error response under `detail`.
+### Send, replay and Retry
 
-Only the current user message is sent to the model. Chat and retry responses may mark a transient failure as manually retryable, including a rate limit or upstream outage with a long Retry-After. Retry later using the stored message ID if available. The flag does not guarantee immediate success. The model adapter stops automatic retries when Retry-After exceeds the configured cap of at most 30 seconds. There is no background retry.
+Send requires a client-generated UUID key created once per intent and reused only with the same conversation and normalized text. A new UUID means a distinct submission even for identical text. A new Send durably allocates a server UUID and sequence, commits PENDING before the acknowledgement, and generates asynchronously. The exact 202 response fields are `conversation_id`, `message_id`, `idempotency_key` (nullable only for legacy Retry), `status` (PENDING or PROCESSING), `work_state`, `retry_eligible`, `created_at`. New admission is PENDING/QUEUED. There is no new polling route: reconcile via conversation history. 202 describes a durable snapshot, not a promise of start or completion.
 
-The default SDK timeout per attempt is 30 seconds. The default total scheduling budget is 90 seconds, configurable up to 120 seconds, with at most two automatic retries. Budget checks constrain new attempts and retry sleeps. An in-flight synchronous SDK call can exceed the budget. A valid late reply can persist while its attempt still owns the message. Lease recovery can start another model call, and only the current attempt can save a result. The database enforces at most one saved assistant reply per user message.
+Compatible replay never touches or generates again: QUEUED, RUNNING, RECOVERY_REQUIRED and RECOVERY_QUEUED return 202, a completed submission returns 200 with original `user_message` and linked `assistant_message` (IDs, role, content, status, timestamps and assistant link), and FAILED returns 409 SUBMISSION_FAILED. Different payload or conversation for a known key returns 409 IDEMPOTENCY_CONFLICT without revealing its owner. Replay and non-mutating conflicts precede capacity and worker availability.
+
+One conversation may hold at most five PENDING messages, plus one PROCESSING owner or reserved head. The idle PENDING head counts toward five. Explicit Retry of FAILED returns the same user ID/key/text/created_at at the tail with a new sequence/time, subject to capacity. PENDING or reserved PROCESSING Retry is a no-op 202. Fresh PROCESSING, COMPLETED and assistant messages conflict. A token-bearing PROCESSING message becomes eligible at age >=150 seconds (database clock): explicit Retry reserves that same head, clears the old attempt/time, fences the old result immediately, and returns PROCESSING/RECOVERY_QUEUED even when five PENDING wait behind it. There is no automatic lease recovery.
+
+History retains existing message fields and adds nullable idempotency_key, nullable work_state, retry_eligible, nullable failure `{code, provider_retryable}`. Terminal and assistant work_state is null; assistant retry eligibility is false; legacy FAILED can have null failure and remains eligible. Failure metadata is normalized and does not contain raw provider details. The sequence, attempt token and processing time are internal.
+
+### Chat and Retry errors
+
+Chat/Retry error body has exactly seven fields: error_code, message, retryable, message_id, status, retry_eligible, failure. Unknown committed facts are null. Other persistent and dev validation errors retain the original five-field shape; dev model errors retain detail.
+
+| HTTP | Code | Meaning |
+|---|---|---|
+| 422 | INVALID_REQUEST | Invalid input, no private rejected value echoed. |
+| 404 | CONVERSATION_NOT_FOUND / MESSAGE_NOT_FOUND | Requested target absent. |
+| 409 | IDEMPOTENCY_CONFLICT / SUBMISSION_FAILED / MESSAGE_STATE_CONFLICT | Conflict, failed replay requires explicit Retry, or state is ineligible. |
+| 429 | QUEUE_FULL | Known refusal, no admission/counter change. |
+| 503 | WORKERS_UNAVAILABLE / DATABASE_UNAVAILABLE | Known refusal or database unavailable, safe error. |
+| 503 | SUBMISSION_OUTCOME_UNKNOWN | Commit not confirmed; reconcile history before any new action. |
+| 500 | DATABASE_ERROR | Safe unexpected database/integrity error; no raw SQL or credentials. |
+
+For unconfirmed Send, retryable=true means reconcile and reuse **the same key and immutable normalized payload only**; no speculative ID or state is returned. Unconfirmed Retry has retryable=false: first check authoritative history and consciously decide whether another explicit Retry is eligible. Do not automatically retransmit Retry, including on ambiguous transport failure. A proven refusal can be reattempted consciously after checking eligibility. Provider retryable is diagnostic metadata, not permission to repeat a POST. OpenAPI exposes 202/200 on Send, only 202 success on Retry, and their route-specific error models.
+
+## Generation lifecycle and limitations
+
+One supported local backend process has exactly two generation worker threads from app lifespan, each with an independent lazy manager/session pool and a fresh model service per attempt. Eligible oldest heads across conversations are claimed with conversation-row locking/SKIP LOCKED and revalidated; one durable owner per conversation, no same-conversation overtaking. Claims commit before inference and no database session/connection is held while calling the model or sleeping. Database transactions are READ COMMITTED with local 1s lock and 3s statement timeouts; pool wait 2s and connection timeout 5s are engineering defaults, not end-to-end guarantees.
+
+A live busy worker counts as available; new mutation admissions fail closed when not started, stopping or no worker alive. If availability changes after check/commit, durable work stays accepted. Idle polling and bounded fault backoff do not depend on wake events. Restart scans PENDING/reserved heads; token-bearing owners (including orphans) block only their own conversation. Shutdown stops new dispatch and uses a shared five-second join budget; a committed claim may still finish, and uncooperative threads are not killed/replaced or assigned another cohort. Claims are never blanket-reset.
+
+Only the current user message is sent to the model, not history. The default SDK timeout per attempt is 30s; default total scheduling budget is 90s (configurable up to 120s), maximum two automatic adapter retries; retry-after cap at most 30s. An in-flight synchronous SDK call can exceed the budget. A valid late reply can persist if its token still owns the user; superseded success/failure writes nothing. Success atomically saves the user completion and unique linked assistant; failure stores normalized metadata without an assistant. Uncertain/failed finalization never causes re-inference by that attempt. Exactly-once provider calls, hard cancellation, automatic stale retry and multi-process worker topology are not guaranteed/supported. Frontend chat experience and browser verification remain pending.

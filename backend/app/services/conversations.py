@@ -7,8 +7,8 @@ from app.schemas.conversations import (
     ConversationList,
     ConversationMetadata,
     ConversationResponse,
-    MessageResponse,
 )
+from app.services.generation_state import history_message
 
 
 class ConversationNotFoundError(Exception):
@@ -20,12 +20,12 @@ class ConversationService:
         self.database = database
 
     def create(self) -> ConversationResponse:
-        with self.database.session() as session, session.begin():
+        with self.database.transaction() as session:
             conversation = ConversationRepository(session).create()
             return ConversationResponse.model_validate(conversation)
 
     def list(self, limit: int, offset: int) -> ConversationList:
-        with self.database.session() as session, session.begin():
+        with self.database.transaction() as session:
             rows = ConversationRepository(session).list(limit, offset)
             items = [
                 ConversationMetadata(
@@ -37,12 +37,11 @@ class ConversationService:
             return ConversationList(items=items, limit=limit, offset=offset)
 
     def get(self, conversation_id: UUID) -> ConversationHistory:
-        with self.database.session() as session, session.begin():
-            conversation = ConversationRepository(session).get(conversation_id)
-            if conversation is None:
+        with self.database.transaction() as session:
+            rows = MessageRepository(session).history_snapshot(conversation_id)
+            if not rows:
                 raise ConversationNotFoundError()
-            messages = MessageRepository(session).history(conversation_id)
             return ConversationHistory(
-                **ConversationResponse.model_validate(conversation).model_dump(),
-                messages=[MessageResponse.model_validate(message) for message in messages],
+                **ConversationResponse.model_validate(rows[0][0]).model_dump(),
+                messages=[history_message(message, now) for _, message, now in rows if message is not None],
             )

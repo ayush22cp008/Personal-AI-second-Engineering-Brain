@@ -61,6 +61,7 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_load_settings_rejects_invalid_values(
     monkeypatch: pytest.MonkeyPatch, env_key: str, env_val: str
 ) -> None:
+    monkeypatch.setattr(config, "load_dotenv", lambda: None)
     monkeypatch.setenv(env_key, env_val)
 
     with pytest.raises(ValueError):

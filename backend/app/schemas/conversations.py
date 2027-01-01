@@ -3,6 +3,14 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, field_validator
+from app.llm.types import ModelErrorCode
+
+WorkState = Literal["QUEUED", "RUNNING", "RECOVERY_REQUIRED", "RECOVERY_QUEUED"]
+
+
+class FailureInfo(BaseModel):
+    code: ModelErrorCode
+    provider_retryable: bool
 
 
 class CreateConversationRequest(BaseModel):
@@ -43,6 +51,10 @@ class MessageResponse(StoredModel):
     status: Literal["PENDING", "PROCESSING", "COMPLETED", "FAILED"]
     created_at: datetime
     in_reply_to_message_id: UUID | None
+    idempotency_key: UUID | None
+    work_state: WorkState | None
+    retry_eligible: bool
+    failure: FailureInfo | None
 
 
 class ConversationHistory(ConversationResponse):

@@ -159,7 +159,7 @@ def fake_guard_connection(rows):
 def test_exact_schema_guard_accepts_expected_catalog():
     rows = snapshots()
     assert len(rows[4]) == 19 and len(rows[5]) == 7
-    assert guard.verify_isolated_schema(fake_guard_connection(rows))
+    assert guard.verify_0002_schema(fake_guard_connection(rows))
     assert rows == []
 
 
@@ -213,7 +213,7 @@ def test_schema_guard_rejects_drift(damage, stop_at):
             row[field] = value
             rows[4][i] = tuple(row)
     conn = fake_guard_connection(rows)
-    assert not guard.verify_isolated_schema(conn)
+    assert not guard.verify_0002_schema(conn)
     assert conn.exec_driver_sql.call_count == stop_at
 
 
@@ -222,11 +222,13 @@ def test_revision_chain_and_orm_names():
     config = Config(str(backend / "alembic.ini"))
     config.set_main_option("script_location", str(backend / "alembic"))
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ["0002_align_check_names"]
-    assert [r.revision for r in script.walk_revisions()] == ["0002_align_check_names", "0001_initial"]
+    assert script.get_heads() == ["0003_generation_queue"]
+    assert [r.revision for r in script.walk_revisions()] == ["0003_generation_queue", "0002_align_check_names", "0001_initial"]
+    assert script.get_revision("0003_generation_queue").down_revision == "0002_align_check_names"
     assert script.get_revision("0002_align_check_names").down_revision == "0001_initial"
     assert {c.name for c in Base.metadata.tables["messages"].constraints
             if isinstance(c, CheckConstraint)} == {
         "ck_messages_role", "ck_messages_status",
         "ck_messages_assistant_status", "ck_messages_reply_association",
+        "ck_messages_generation_admission", "ck_messages_active_fields", "ck_messages_failure_metadata",
     }

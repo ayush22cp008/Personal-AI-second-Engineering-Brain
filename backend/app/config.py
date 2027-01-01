@@ -2,6 +2,7 @@ import math
 import os
 from dataclasses import dataclass, field
 from typing import Optional
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -29,8 +30,17 @@ class Settings:
     model_reasoning_effort: str = DEFAULT_MODEL_REASONING_EFFORT
     model_max_total_duration_seconds: float = DEFAULT_MODEL_MAX_TOTAL_DURATION_SECONDS
     database_url: Optional[str] = field(default=None, repr=False)
+    frontend_origin: str = "http://127.0.0.1:3000"
 
     def __post_init__(self) -> None:
+        origin = urlsplit(self.frontend_origin)
+        if (
+            origin.scheme != "http"
+            or origin.hostname not in {"127.0.0.1", "localhost"}
+            or not origin.port
+            or self.frontend_origin != f"http://{origin.hostname}:{origin.port}"
+        ):
+            raise ValueError("FRONTEND_ORIGIN must be an exact HTTP loopback origin with a port.")
         if not self.groq_model.strip():
             raise ValueError("GROQ_MODEL must not be empty.")
         if not math.isfinite(self.model_timeout_seconds) or self.model_timeout_seconds <= 0:
@@ -109,4 +119,5 @@ def load_settings() -> Settings:
             DEFAULT_MODEL_MAX_TOTAL_DURATION_SECONDS,
         ),
         database_url=(os.getenv("DATABASE_URL") or "").strip() or None,
+        frontend_origin=os.getenv("FRONTEND_ORIGIN", "http://127.0.0.1:3000"),
     )

@@ -1,9 +1,7 @@
 import os
-from pathlib import Path
 from uuid import UUID
 
 import pytest
-from dotenv import dotenv_values
 from sqlalchemy import create_engine, delete
 from sqlalchemy.engine import make_url
 
@@ -11,13 +9,19 @@ from app.db.models import Conversation, Message
 from tests.schema_guard import verify_isolated_schema
 
 
+class OwnedConversations(list[UUID]):
+    """A fixture must not delete rows while a registered worker can mutate them."""
+
+    def __init__(self):
+        super().__init__()
+        self.worker_cohorts = []
+
+
 @pytest.fixture
 def isolated_database():
-    url = os.environ.get("TEST_DATABASE_URL") or dotenv_values(
-        Path(__file__).resolve().parents[1] / ".env"
-    ).get("TEST_DATABASE_URL")
+    url = os.environ.get("TEST_DATABASE_URL")
     if not url:
-        pytest.skip("TEST_DATABASE_URL is required for isolated PostgreSQL verification")
+        pytest.fail("Explicit TEST_DATABASE_URL is required for isolated PostgreSQL verification", pytrace=False)
     try:
         target = make_url(url)
         valid = (
@@ -35,7 +39,8 @@ def isolated_database():
     engine = None
     verified = False
     try:
-        engine = create_engine(url, hide_parameters=True)
+        engine = create_engine(url, hide_parameters=True, pool_timeout=2,
+                               connect_args={"connect_timeout": 5, "options": "-c lock_timeout=1000 -c statement_timeout=3000"})
         with engine.connect() as connection:
             connection.exec_driver_sql("SET TRANSACTION READ ONLY")
             verified = verify_isolated_schema(connection)
@@ -45,14 +50,21 @@ def isolated_database():
         if engine is not None:
             engine.dispose()
         pytest.fail("Read-only test database verification failed or unexpected data exists", pytrace=False)
-    owned_ids: list[UUID] = []
+    owned_ids = OwnedConversations()
     try:
         yield url, engine, owned_ids
     finally:
         try:
+            if any(thread.is_alive() for cohort in owned_ids.worker_cohorts for thread in cohort._threads):
+                pytest.fail("Worker still alive; owned-row cleanup withheld for safety", pytrace=False)
             if owned_ids:
                 with engine.begin() as connection:
                     connection.execute(delete(Message).where(Message.conversation_id.in_(owned_ids)))
                     connection.execute(delete(Conversation).where(Conversation.id.in_(owned_ids)))
+            with engine.connect() as connection:
+                connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+                verified = verify_isolated_schema(connection)
+            if not verified:
+                pytest.fail("Isolated schema or zero-row cleanup verification failed", pytrace=False)
         finally:
             engine.dispose()
